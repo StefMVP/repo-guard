@@ -1,5 +1,6 @@
 """Exercise real Git hooks, the pinned scanner, and the release gate."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -75,6 +76,60 @@ class GuardTest(unittest.TestCase):
         self.assertNotIn('private-name', {item['rule'] for item in guard.check(self.repo, 'staged')})
         self.git('config', 'repoGuard.publicRepository', 'example-owner/other')
         self.assertIn('private-name', {item['rule'] for item in guard.check(self.repo, 'staged')})
+
+    def test_public_terms_apply_in_gh_wrapper_and_check_text(self):
+        config = Path(os.environ['REPO_GUARD_CONFIG']) / 'policy.toml'
+        config.write_text(config.read_text() + '\n[public_terms]\n"example-owner/northwind-app" = ["Northwind"]\n')
+        # check-text allows Northwind for its target repository, rejects it for others.
+        sample = self.root / 'body.md'
+        sample.write_text('Northwind release notes.\n')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(guard.main(['check-text', '--target', 'example-owner/northwind-app', str(sample)]), 0)
+            self.assertEqual(guard.main(['check-text', '--target', 'example-owner/other', str(sample)]), 1)
+        # gh_wrapper allows Northwind when posting to example-owner/northwind-app, rejects for others.
+        result, calls = self.gh('pr', 'create', '-R', 'example-owner/northwind-app', '--title', 'Northwind release',
+                                '--body', 'Northwind changelog', private=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[-1]['args'][:2], ['pr', 'create'])
+        result, _ = self.gh('pr', 'create', '-R', 'example-owner/other', '--title', 'Northwind release',
+                            '--body', 'Northwind changelog', private=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b'private-name', result.stdout)
+
+    def test_sensitive_filename_history_ignores_commit_messages(self):
+        self.stage('docs.md', 'Safe documentation.\n')
+        self.git('commit', '-qm', 'Document .env\n\nDo not commit .env.prod or id_rsa or .claude/settings.json')
+        findings = guard.check(self.repo, 'history')
+        self.assertNotIn('sensitive-filename-history', {item['rule'] for item in findings})
+        # Actual committed sensitive file paths are still flagged.
+        self.stage('.env.prod', 'LOCAL=1\n')
+        self.git('commit', '-qm', 'Add env file')
+        findings = guard.check(self.repo, 'history')
+        self.assertIn('sensitive-filename-history', {item['rule'] for item in findings})
+
+    def test_pre_push_blocks_unapproved_large_and_binary_files(self):
+        # Commit a binary file bypassing pre-commit; pre-push in candidate profile must block it.
+        (self.repo / 'raw.bin').write_bytes(b'\x89PNG\0binary')
+        self.git('add', 'raw.bin')
+        self.git('commit', '-qm', 'Add binary')
+        local = self.git('rev-parse', 'HEAD')
+        updates = f'refs/heads/main {local} refs/heads/main {"0" * 40}\n'
+        findings = guard.hook(self.repo, 'pre-push', ['origin', 'example'], updates.encode())
+        self.assertIn('binary-review', {item['rule'] for item in findings})
+        # Approving the exact binary clears pre-push.
+        digest = hashlib.sha256((self.repo / 'raw.bin').read_bytes()).hexdigest()
+        guard.save(guard.state_dir(self.repo) / 'binary-reviews.json', {digest: {'note': 'Reviewed'}})
+        findings = guard.hook(self.repo, 'pre-push', ['origin', 'example'], updates.encode())
+        self.assertNotIn('binary-review', {item['rule'] for item in findings})
+        # Large file in private profile must also be blocked on pre-push until approved.
+        self.git('config', 'repoGuard.profile', 'private')
+        self.stage('big.txt', 'a' * 2048)
+        self.git('commit', '-qm', 'Add large file')
+        local = self.git('rev-parse', 'HEAD')
+        updates = f'refs/heads/main {local} refs/heads/main {"0" * 40}\n'
+        with patch.object(guard, 'MAX_STAGED_BYTES', 1024):
+            findings = guard.hook(self.repo, 'pre-push', ['origin', 'example'], updates.encode())
+            self.assertIn('large-file', {item['rule'] for item in findings})
 
     def test_private_word_does_not_match_inside_a_longer_word(self):
         # A common private word must not flag longer words in a dictionary.
@@ -1273,8 +1328,25 @@ class GhShimTest(unittest.TestCase):
         env.pop('ACTIONS_POLICY_CHECKED', None)
         if checked:
             env['ACTIONS_POLICY_CHECKED'] = '1'
-        return subprocess.run([sys.executable, str(self.shim), 'api', 'repos/example/project'],
+        return subprocess.run([str(self.shim), 'api', 'repos/example/project'],
                               env=env, input='request body\n', text=True, capture_output=True)
+
+    def test_read_only_gh_commands_fast_path_without_python_or_actions_policy(self):
+        native = self.root / 'native/gh'
+        native.parent.mkdir()
+        native.write_text('#!/bin/sh\nprintf "%s\\n" "$*"\n')
+        native.chmod(0o755)
+        # Put a broken repo_guard.py so we prove Python is never invoked for read-only commands.
+        (self.checkout / 'repo_guard.py').write_text('raise RuntimeError("should not run")\n')
+        env = {**os.environ, 'HOME': str(self.root),
+               'PATH': os.pathsep.join([str(self.shim.parent), str(self.central.parent), str(native.parent), '/usr/bin', '/bin'])}
+        env.pop('REPO_GUARD_GH', None)
+        env.pop('ACTIONS_POLICY_CHECKED', None)
+        for args in (['--version'], ['pr', 'view', '42'], ['issue', 'list'], ['auth', 'status'], ['repo', 'view']):
+            with self.subTest(args=args):
+                result = subprocess.run([str(self.shim), *args], env=env, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), ' '.join(args))
 
     def test_existing_gh_shim_delegates_to_actions_policy(self):
         result = self.invoke()
@@ -1320,7 +1392,7 @@ class GhShimTest(unittest.TestCase):
                'REPO_GUARD_GH': str(native), 'ACTIONS_POLICY_CHECKED': '1',
                'GH_TOKEN': 'invalid-offline-probe', 'GITHUB_TOKEN': 'invalid-offline-probe',
                'GH_CONFIG_DIR': str(auth)}
-        result = subprocess.run([sys.executable, str(self.shim), '--version'],
+        result = subprocess.run([str(self.shim), '--version'],
                                 env=env, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), [path, str(self.shim), None])

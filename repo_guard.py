@@ -1,5 +1,7 @@
 """Local checks and an explicit private-to-public release gate. Python 3.11+."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import hashlib
 import io
 import json
@@ -200,44 +202,75 @@ def public_profile(repo):
     return git(repo, 'config', '--get', 'repoGuard.profile', allowed=(0, 1)).strip() == b'candidate'
 
 
-def privacy(text, path, config=None):
-    config = config or policy()
-    output = []
-    # On ASCII input, cheap literal searches avoid regex scans for absent terms.
-    # Keep the regex path for Unicode so case-insensitive matching stays intact.
-    lower = text.lower() if text.isascii() else None
-    patterns = [('private-name', re.escape(term)) for term in config.get('private_terms', [])
-                if lower is None or term.lower() in lower]
+WORKTREE_PATH_RE = re.compile(
+    r'(?<![\w.-])\.worktrees[\\/]+(?!(?:(?:example|sample|demo)(?:[-_][a-z0-9_.-]+)?'
+    r'|feature(?:-[ab])?)[\\/])[a-z0-9][a-z0-9_.-]*[\\/]+[a-z0-9_.-]+',
+    re.I,
+)
+GUARD_COMMIT_RE = re.compile(r'guard-commit:([0-9a-f]{40,64})')
+HUNK_RE = re.compile(r'@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@')
+
+
+@lru_cache(maxsize=32)
+def _compile_privacy_rules(private_terms, private_words, private_domains,
+                           private_emails, private_repo_owner, personal_path_patterns):
+    rules = []
+    if private_terms:
+        terms = sorted(private_terms, key=len, reverse=True)
+        rules.append(('private-name', re.compile('|'.join(re.escape(t) for t in terms), re.I)))
     # A word needs no letter or digit before it and no lowercase letter or
     # digit after it, so "Falcon" matches "FalconBot" but not "falconry".
-    patterns += [('private-name', rf'(?<![A-Za-z0-9]){re.escape(term)}(?-i:(?![a-z0-9]))')
-                 for term in config.get('private_words', []) if lower is None or term.lower() in lower]
-    patterns += [('private-domain', re.escape(term)) for term in config.get('private_domains', [])
-                 if lower is None or term.lower() in lower]
-    patterns += [('private-email', re.escape(term)) for term in config.get('private_emails', [])
-                 if lower is None or term.lower() in lower]
-    owner = re.escape(config.get('private_repo_owner', ''))
-    if owner and (lower is None or 'github.com' in lower):
+    if private_words:
+        words = sorted(private_words, key=len, reverse=True)
+        rules.append(('private-name',
+                      re.compile(r'(?<![A-Za-z0-9])(?:' + '|'.join(re.escape(t) for t in words) + r')(?-i:(?![a-z0-9]))',
+                                 re.I)))
+    if private_domains:
+        domains = sorted(private_domains, key=len, reverse=True)
+        rules.append(('private-domain', re.compile('|'.join(re.escape(t) for t in domains), re.I)))
+    if private_emails:
+        emails = sorted(private_emails, key=len, reverse=True)
+        rules.append(('private-email', re.compile('|'.join(re.escape(t) for t in emails), re.I)))
+    if private_repo_owner:
+        owner = re.escape(private_repo_owner)
         # Subdomains such as gist.github.com link no repository.
-        patterns += [('private-repo-url', rf'(?:(?<![\w.-])|(?<=www\.))github\.com[:/]{owner}/[A-Za-z0-9_.-]+')]
-    patterns += [('personal-path', item) for item in config['personal_path_patterns']]
+        rules.append(('private-repo-url',
+                      re.compile(rf'(?:(?<![\w.-])|(?<=www\.))github\.com[:/]{owner}/[A-Za-z0-9_.-]+', re.I)))
+    for item in personal_path_patterns:
+        rules.append(('personal-path', re.compile(item, re.I)))
     # A checkout name plus a child path can expose private task and source names
     # even when the policy has no matching brand name. Directory arguments alone
     # are common in tool instructions. Keep explicit documentation placeholders.
-    patterns += [('worktree-path',
-                  r'(?<![\w.-])\.worktrees[\\/]+(?!(?:(?:example|sample|demo)(?:[-_][a-z0-9_.-]+)?'
-                  r'|feature(?:-[ab])?)[\\/])[a-z0-9][a-z0-9_.-]*[\\/]+[a-z0-9_.-]+')]
+    rules.append(('worktree-path', WORKTREE_PATH_RE))
+    return tuple(rules)
+
+
+def privacy(text, path, config=None):
+    config = config or policy()
+    rules = _compile_privacy_rules(
+        tuple(config.get('private_terms', ())),
+        tuple(config.get('private_words', ())),
+        tuple(config.get('private_domains', ())),
+        tuple(config.get('private_emails', ())),
+        config.get('private_repo_owner', ''),
+        tuple(config.get('personal_path_patterns', ())),
+    )
+    public_repo = ('github.com/' + config['public_repository']).lower() if config.get('public_repository') else None
+    output = []
     seen = set()
-    for name, pattern in patterns:
-        for match in re.finditer(pattern, text, re.I):
-            if (name == 'private-repo-url' and config.get('public_repository') and
-                match.group().replace('github.com:', 'github.com/').lower().removesuffix('.git')
-                    == ('github.com/' + config['public_repository']).lower()):
+    for name, compiled in rules:
+        last_pos = 0
+        last_line = 1
+        for match in compiled.finditer(text):
+            if (name == 'private-repo-url' and public_repo and
+                match.group().replace('github.com:', 'github.com/').lower().removesuffix('.git') == public_repo):
                 continue
-            line_number = text.count('\n', 0, match.start()) + 1
-            if (name, line_number) not in seen:
-                output.append(finding(name, path, line_number))
-                seen.add((name, line_number))
+            start = match.start()
+            last_line += text.count('\n', last_pos, start)
+            last_pos = start
+            if (name, last_line) not in seen:
+                output.append(finding(name, path, last_line))
+                seen.add((name, last_line))
     return output
 
 
@@ -271,17 +304,23 @@ def public_authors(config):
             for item in config.get('public_authors', []) if isinstance(item, dict)]
 
 
-def scoped_policy(repo):
+def scoped_policy(repo=None, target=None):
     config = policy()
-    try:
-        config['public_repository'] = github_name(repo)
-    except GuardError:
-        planned = git(repo, 'config', '--get', 'repoGuard.publicRepository', allowed=(0, 1)).decode().strip()
-        if planned:
-            config['public_repository'] = planned
+    if target:
+        config['public_repository'] = target
+    elif repo is not None:
+        try:
+            config['public_repository'] = github_name(repo)
+        except GuardError:
+            planned = git(repo, 'config', '--get', 'repoGuard.publicRepository', allowed=(0, 1)).decode().strip()
+            if planned:
+                config['public_repository'] = planned
     # [public_terms] lists private terms that are public names in one target
     # repository, for example a public product that the repository is about.
-    allowed = {term.lower() for term in config.get('public_terms', {}).get(config.get('public_repository', ''), [])}
+    repo_key = config.get('public_repository', '')
+    public_terms = config.get('public_terms', {})
+    allowed = {term.lower() for key, terms in public_terms.items()
+               if key.lower() == repo_key.lower() for term in terms} if repo_key else set()
     for key in ('private_terms', 'private_words'):
         config[key] = [term for term in config.get(key, []) if term.lower() not in allowed]
     return config
@@ -330,29 +369,46 @@ def privacy_history(text, config):
     path = 'commit message'
     old_line = new_line = 0
     in_diff = False
+    chunk_lines = []
+    chunk_numbers = []
+
+    def flush():
+        if not chunk_lines:
+            return
+        for item in privacy('\n'.join(chunk_lines), path, config):
+            item.update(line=chunk_numbers[item['line'] - 1], commit=commit)
+            output.append(item)
+        chunk_lines.clear()
+        chunk_numbers.clear()
+
     for line in text.splitlines():
-        if re.fullmatch(r'guard-commit:[0-9a-f]{40,64}', line):
+        if line.startswith('guard-commit:') and GUARD_COMMIT_RE.fullmatch(line):
+            flush()
             commit = line.split(':', 1)[1]
             path = 'commit message'
             in_diff = False
             continue
         if line.startswith('diff --git '):
+            flush()
             in_diff = True
             old_line = new_line = 0
             continue
         if line.startswith('--- a/'):
+            flush()
             path = line[6:]
             continue
         if line.startswith('+++ b/'):
+            flush()
             path = line[6:]
             for item in privacy(path, 'Git path', config):
                 item['commit'] = commit
                 output.append(item)
             continue
-        hunk = re.match(r'@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@', line)
-        if hunk:
-            old_line, new_line = map(int, hunk.groups())
-            continue
+        if line.startswith('@@ '):
+            hunk = HUNK_RE.match(line)
+            if hunk:
+                old_line, new_line = map(int, hunk.groups())
+                continue
         number = 0
         content = line
         if in_diff:
@@ -369,9 +425,9 @@ def privacy_history(text, config):
             else:
                 continue
             content = line[1:]
-        for item in privacy(content, path, config):
-            item.update(line=number, commit=commit)
-            output.append(item)
+        chunk_lines.append(content)
+        chunk_numbers.append(number)
+    flush()
     return output
 
 
@@ -477,10 +533,13 @@ def staged_large_files(repo, names):
 def check(repo, mode, revisions=None, config=None):
     public = public_profile(repo)
     config = config or scoped_policy(repo)
-    output = scanner(repo, mode, revisions)
     ignored_dirs = root_ignored_local(repo)
     if mode == 'staged':
         names = [name for name in git(repo, 'diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z').split(b'\0') if name]
+        if not names:
+            binary()
+            return []
+        output = scanner(repo, mode, revisions)
         contents = staged_blobs(repo, names) if public else [(os.fsdecode(name), b'') for name in names]
         if not public:
             output += staged_large_files(repo, names)
@@ -498,32 +557,44 @@ def check(repo, mode, revisions=None, config=None):
                         output.append(finding('large-file', name))
                     output += privacy(content.decode(errors='replace'), name, config)
     else:
+        output = scanner(repo, mode, revisions)
         options = revisions or ['--all', '--full-history', '-m']
         # Refs and tags come first. A marker line starts each commit's metadata.
-        metadata = git(repo, 'for-each-ref', '--format=%(refname)')
+        ref_metadata = git(repo, 'for-each-ref', '--format=%(refname)')
         if revisions is None:
             tags = git(repo, 'for-each-ref', '--format=%(objecttype) %(objectname)', 'refs/tags')
             for tag in tags.splitlines():
                 kind, object_id = tag.split()
                 if kind == b'tag':
-                    metadata += tag_metadata(repo, object_id.decode()) + b'\n'
-        ref_metadata = metadata
-        metadata += git(repo, 'log', *options, '--format=guard-commit:%H%n%B%n%an <%ae>', '--name-only', '--no-ext-diff')
-        text = metadata.decode(errors='replace')
-        found = scanner(repo, mode, data=metadata, label='commit metadata')
+                    ref_metadata += tag_metadata(repo, object_id.decode()) + b'\n'
+        ref_text = ref_metadata.decode(errors='replace')
+        raw_log = git(repo, '-c', 'core.quotePath=false', 'log', *options,
+                      '--format=%x1e%H%x1f%an <%ae>%x1f%B%x1f', '--name-only', '--no-ext-diff').decode(errors='replace')
+        meta_parts = [ref_text]
+        priv_parts = [ref_text] if public else None
+        sensitive_history = []
+        for record in raw_log.split('\x1e'):
+            if not record:
+                continue
+            sha, author, rest = record.split('\x1f', 2)
+            body, files_raw = rest.rsplit('\x1f', 1)
+            meta_parts.append(f'guard-commit:{sha}\n{body}\n{author}{files_raw}')
+            if public:
+                priv_parts.append(f'guard-commit:{sha}\n{body}\n{files_raw}')
+                offset = f'{body}\n{author}'.count('\n') + 1
+                for idx, name in enumerate(files_raw.splitlines()):
+                    if name and sensitive_name(name, ignored_dirs):
+                        sensitive_history.append(finding('sensitive-filename-history', name, offset + idx, sha))
+        text = ''.join(meta_parts)
+        found = scanner(repo, mode, data=text.encode(), label='commit metadata')
         if public:
             patch = git(repo, '-c', 'core.quotePath=false', 'log', *options, '-p',
                         '--format=guard-commit:%H%n%B', '--no-ext-diff', '--no-textconv')
             output += privacy_history(patch.decode(errors='replace'), config)
-            private_metadata = ref_metadata + git(
-                repo, 'log', *options, '--format=guard-commit:%H%n%B%n',
-                '--name-only', '--no-ext-diff')
-            output += metadata_sources(privacy(private_metadata.decode(errors='replace'),
-                                               'commit metadata', config),
-                                       private_metadata.decode(errors='replace'))
+            priv_text = ''.join(priv_parts)
+            output += metadata_sources(privacy(priv_text, 'commit metadata', config), priv_text)
             output += author_findings(repo, options, config)[0]
-            found += [finding('sensitive-filename-history', name, number)
-                      for number, name in enumerate(text.splitlines(), 1) if sensitive_name(name, ignored_dirs)]
+            output += sensitive_history
         output += metadata_sources(found, text)
     # Keep the report small without hiding distinct locations.
     return list({json.dumps(item, sort_keys=True): item for item in output}.values())
@@ -534,7 +605,7 @@ def metadata_sources(findings, text):
     sources = []
     commit, start = '', 0
     for number, line in enumerate(text.splitlines(), 1):
-        marker = re.fullmatch(r'guard-commit:([0-9a-f]{40,64})', line)
+        marker = GUARD_COMMIT_RE.fullmatch(line) if line.startswith('guard-commit:') else None
         if marker:
             commit, start = marker[1], number
         sources.append((commit, number - start))
@@ -578,6 +649,72 @@ def enable_global():
     return {'scope': 'global', 'default_profile': 'private', 'hooks': list(EVENTS)}
 
 
+def pushed_blob_findings(repo, revisions):
+    """Check outgoing blobs for unapproved large or binary files on pre-push."""
+    raw = git(repo, 'log', *revisions, '--diff-filter=AMCR', '--raw', '--no-abbrev',
+              '--format=guard-commit:%H', '-z')
+    entries, seen = [], set()
+    tokens = iter(raw.split(b'\0'))
+    commit = ''
+    for token in tokens:
+        token = token.lstrip(b'\n')
+        if not token:
+            continue
+        if token.startswith(b'guard-commit:'):
+            commit = token[13:].decode()
+            continue
+        if token.startswith(b':'):
+            fields = token.decode(errors='replace').split()
+            status = fields[4] if len(fields) >= 5 else ''
+            path = os.fsdecode(next(tokens, b''))
+            if status.startswith(('R', 'C')):
+                path = os.fsdecode(next(tokens, b''))
+            if len(fields) >= 4 and fields[1] in ('100644', '100755') and set(fields[3]) != {'0'}:
+                oid = fields[3]
+                if (oid, path) not in seen:
+                    seen.add((oid, path))
+                    entries.append((commit, oid, path))
+    if not entries:
+        return []
+    public = public_profile(repo)
+    oids = list(dict.fromkeys(oid for _, oid, _ in entries))
+    request = ('\n'.join(oids) + '\n').encode()
+    meta = run(['git', 'cat-file', '--batch-check=%(objecttype) %(objectsize)'], repo, data=request).stdout.splitlines()
+    sizes = {}
+    for oid, line in zip(oids, meta):
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == b'blob':
+            sizes[oid] = int(parts[1])
+    to_read = [oid for oid in oids if oid in sizes and (public or sizes[oid] > MAX_STAGED_BYTES)]
+    if not to_read:
+        return []
+    approved = load(state_dir(repo) / 'binary-reviews.json', {})
+    batch_req = ('\n'.join(to_read) + '\n').encode()
+    stream = io.BytesIO(run(['git', 'cat-file', '--batch'], repo, data=batch_req).stdout)
+    blob_info = {}
+    for oid in to_read:
+        header = stream.readline().split()
+        if len(header) != 3 or header[1] != b'blob':
+            raise GuardError('Git did not return the pushed file.')
+        size = int(header[2])
+        content = stream.read(size)
+        if len(content) != size or stream.read(1) != b'\n':
+            raise GuardError('Git did not return the complete pushed file.')
+        blob_info[oid] = (hashlib.sha256(content).hexdigest(), b'\0' in content, size)
+    output = []
+    for commit, oid, path in entries:
+        if oid not in blob_info:
+            continue
+        digest, is_bin, size = blob_info[oid]
+        if digest in approved:
+            continue
+        if public and is_bin:
+            output.append(finding('binary-review', path, 0, commit))
+        elif size > MAX_STAGED_BYTES:
+            output.append(finding('large-file', path, 0, commit))
+    return output
+
+
 def hook(repo, event, args, stdin):
     if event == 'pre-commit':
         return check(repo, 'staged')
@@ -604,6 +741,7 @@ def hook(repo, event, args, stdin):
             continue
         opts = [f'{remote}..{local}'] if set(remote) != {'0'} else [local, '--not', '--remotes=' + args[0]]
         output += check(repo, 'history', revisions=opts)
+        output += pushed_blob_findings(repo, opts)
         annotation = tag_metadata(repo, local)
         if annotation:
             output += scanner(repo, 'history', data=annotation, label='tag metadata')
@@ -715,17 +853,24 @@ def github_surface(repo):
     result['actions_permissions'] = gh_json(repo, f'repos/{name}/actions/permissions')
     if not isinstance(result['actions_permissions'], dict) or type(result['actions_permissions'].get('enabled')) is not bool:
         raise GuardError('Cannot read GitHub Actions status.')
-    for resource in ('issues?state=all', 'issues/comments', 'pulls/comments', 'comments', 'releases',
-                     'actions/runs', 'actions/artifacts'):
-        separator = '&' if '?' in resource else '?'
-        pages = gh_json(repo, f'repos/{name}/{resource}{separator}per_page=100', pages=True)
-        result['resources'][resource] = pages
-    # Review summaries are not review comments; read them for each pull request.
-    pulls = [item['number'] for page in result['resources']['issues?state=all'] for item in page
-             if 'pull_request' in item]
-    result['resources']['pulls/reviews'] = {
-        str(number): gh_json(repo, f'repos/{name}/pulls/{number}/reviews?per_page=100', pages=True)
-        for number in pulls}
+    resource_names = ('issues?state=all', 'issues/comments', 'pulls/comments', 'comments', 'releases',
+                      'actions/runs', 'actions/artifacts')
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        resource_futures = {
+            resource: pool.submit(
+                gh_json, repo,
+                f'repos/{name}/{resource}{"&" if "?" in resource else "?"}per_page=100', True)
+            for resource in resource_names}
+        for resource in resource_names:
+            result['resources'][resource] = resource_futures[resource].result()
+        # Review summaries are not review comments; read them for each pull request.
+        pulls = [item['number'] for page in result['resources']['issues?state=all'] for item in page
+                 if 'pull_request' in item]
+        review_futures = {
+            str(number): pool.submit(gh_json, repo, f'repos/{name}/pulls/{number}/reviews?per_page=100', True)
+            for number in pulls}
+        result['resources']['pulls/reviews'] = {
+            key: future.result() for key, future in review_futures.items()}
     return result
 
 
@@ -890,20 +1035,24 @@ def prepare(repo, local_only=False, target=None):
     output += privacy(metadata.decode(), 'GitHub metadata', config)
     name = surface['repository']['full_name']
     resources = surface['resources']
-    for page in resources.get('actions/runs', []):
-        for item in page['workflow_runs']:
-            data = run(['gh', 'api', f'repos/{name}/actions/runs/{item["id"]}/logs'], repo).stdout
+    runs = [item for page in resources.get('actions/runs', []) for item in page['workflow_runs']]
+    artifacts = [item for page in resources.get('actions/artifacts', []) for item in page['artifacts'] if not item['expired']]
+    if runs or artifacts:
+        def fetch_archive(endpoint, label):
+            data = run(['gh', 'api', endpoint], repo).stdout
             text = archive_text(data)
-            output += scanner(repo, 'history', data=text, label=f'Actions run {item["id"]}')
-            output += privacy(text.decode(errors='replace'), f'Actions run {item["id"]}', config)
-    for page in resources.get('actions/artifacts', []):
-        for item in page['artifacts']:
-            if item['expired']:
-                continue
-            data = run(['gh', 'api', f'repos/{name}/actions/artifacts/{item["id"]}/zip'], repo).stdout
-            text = archive_text(data)
-            output += scanner(repo, 'history', data=text, label=f'Actions artifact {item["id"]}')
-            output += privacy(text.decode(errors='replace'), f'Actions artifact {item["id"]}', config)
+            return (scanner(repo, 'history', data=text, label=label) +
+                    privacy(text.decode(errors='replace'), label, config))
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futures = (
+                [pool.submit(fetch_archive, f'repos/{name}/actions/runs/{item["id"]}/logs', f'Actions run {item["id"]}')
+                 for item in runs] +
+                [pool.submit(fetch_archive, f'repos/{name}/actions/artifacts/{item["id"]}/zip', f'Actions artifact {item["id"]}')
+                 for item in artifacts]
+            )
+            for future in futures:
+                output += future.result()
     # Media and packaged releases need content inspection, not a text-only pass.
     binary_paths, seen_media = [], set()
     raw = git(repo, 'log', '--all', '--full-history', '-m', '--diff-filter=AM',
@@ -925,9 +1074,24 @@ def prepare(repo, local_only=False, target=None):
                 if (oid, path) not in seen_media:
                     seen_media.add((oid, path))
                     binary_paths.append({'object': oid, 'path': path, 'commit': commit})
-                    digest = hashlib.sha256(git(repo, 'cat-file', 'blob', oid)).hexdigest()
-                    if not binary_approved(repo, digest):
-                        output.append(finding('media-review', path, 0, commit))
+    if binary_paths:
+        approved_binaries = load(state_dir(repo) / 'binary-reviews.json', {})
+        oids = list(dict.fromkeys(item['object'] for item in binary_paths))
+        request = ('\n'.join(oids) + '\n').encode()
+        stream = io.BytesIO(run(['git', 'cat-file', '--batch'], repo, data=request).stdout)
+        digests = {}
+        for oid in oids:
+            header = stream.readline().split()
+            if len(header) != 3 or header[1] != b'blob':
+                raise GuardError('Git did not return the media object.')
+            size = int(header[2])
+            content = stream.read(size)
+            if len(content) != size or stream.read(1) != b'\n':
+                raise GuardError('Git did not return the complete media object.')
+            digests[oid] = hashlib.sha256(content).hexdigest()
+        for item in binary_paths:
+            if digests[item['object']] not in approved_binaries:
+                output.append(finding('media-review', item['path'], 0, item['commit']))
     for page in resources.get('releases', []):
         for release in page:
             for asset in release.get('assets', []):
@@ -1054,6 +1218,34 @@ def check_text(data, label, profile, config):
     findings = scanner(None, 'staged', data=data, label=label)
     if profile == 'candidate':
         findings += privacy(data.decode(errors='replace'), label, config)
+    return findings
+
+
+def check_texts(contents, profile, config):
+    """Batch multiple text items into one Betterleaks stdin call."""
+    if not contents:
+        return []
+    if len(contents) == 1:
+        label, data = contents[0]
+        return check_text(data, label, profile, config)
+    chunks, ranges, cursor = [], [], 1
+    for label, data in contents:
+        piece = data if data.endswith(b'\n') else data + b'\n'
+        count = piece.count(b'\n')
+        chunks.append(piece)
+        ranges.append((cursor, cursor + count - 1, label))
+        cursor += count
+    findings = scanner(None, 'staged', data=b''.join(chunks), label='metadata')
+    for item in findings:
+        line = item['line']
+        for start, end, label in ranges:
+            if start <= line <= end:
+                item['path'] = label
+                item['line'] = line - start + 1
+                break
+    if profile == 'candidate':
+        for label, data in contents:
+            findings += privacy(data.decode(errors='replace'), label, config)
     return findings
 
 
@@ -1257,12 +1449,10 @@ def gh_wrapper(argv):
             profile, target = ('private' if post['visibility'] == 'private' else 'candidate'), post['target']
         else:
             profile, target = post_profile(post['target'], gh)
-        config = policy()
-        if target:
-            config['public_repository'] = target
+        config = scoped_policy(target=target)
         if not post['gist']:
             contents += linked_gists(contents, gh)
-        findings = [item for label, data in contents for item in check_text(data, label, profile, config)]
+        findings = check_texts(contents, profile, config)
     except (GuardError, OSError, ValueError) as error:
         print(f'repo-guard: {error} gh did not post the text.', file=sys.stderr)
         return 2
@@ -1454,14 +1644,12 @@ def main(argv=None):
             install(args.skills_dir)
             return 0
         if args.action == 'check-text':
-            config = policy()
-            if args.target:
-                config['public_repository'] = args.target
+            config = scoped_policy(target=args.target)
             contents = [('stdin', sys.stdin.buffer.read()) if name == '-' else (name, Path(name).read_bytes())
                         for name in args.files]
             if args.linked_gists:
                 contents += linked_gists(contents, real_gh())
-            findings = [item for label, data in contents for item in check_text(data, label, args.profile, config)]
+            findings = check_texts(contents, args.profile, config)
             return int(emit(findings))
         if args.action == 'enable' and args.global_hooks:
             print(json.dumps(enable_global(), indent=2))
