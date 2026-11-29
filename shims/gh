@@ -1,16 +1,86 @@
-#!/usr/bin/env python3
-"""Check the text that gh posts to GitHub, then run the real gh."""
-import os
-import sys
-from pathlib import Path
+#!/bin/sh
+# Check the text that gh posts to GitHub, then run the real gh.
+set -eu
 
-actions_guard = Path.home() / 'Work/agent_config/shims/gh'
-if os.environ.get('ACTIONS_POLICY_CHECKED') != '1' and os.access(actions_guard, os.X_OK):
-    os.execv(str(actions_guard), [str(actions_guard), *sys.argv[1:]])
-os.environ.pop('ACTIONS_POLICY_CHECKED', None)
+# Fast-path guaranteed read-only gh commands before starting Python.
+fast_path=0
+case "${1:-}" in
+  --version|-v|--help|-h|help|version|auth|status|search|browse)
+    fast_path=1 ;;
+  pr)
+    case "${2:-}" in
+      view|list|ls|status|diff|checks|checkout|--help|-h) fast_path=1 ;;
+    esac ;;
+  issue)
+    case "${2:-}" in
+      view|list|ls|status|--help|-h) fast_path=1 ;;
+    esac ;;
+  repo)
+    case "${2:-}" in
+      view|list|ls|clone|sync|--help|-h) fast_path=1 ;;
+    esac ;;
+  release)
+    case "${2:-}" in
+      view|list|ls|download|verify|--help|-h) fast_path=1 ;;
+    esac ;;
+  gist)
+    case "${2:-}" in
+      view|list|ls|clone|--help|-h) fast_path=1 ;;
+    esac ;;
+  run)
+    case "${2:-}" in
+      view|list|ls|watch|download|--help|-h) fast_path=1 ;;
+    esac ;;
+  workflow)
+    case "${2:-}" in
+      view|list|ls|--help|-h) fast_path=1 ;;
+    esac ;;
+  label|secret|cache)
+    case "${2:-}" in
+      list|ls|--help|-h) fast_path=1 ;;
+    esac ;;
+  variable|config)
+    case "${2:-}" in
+      get|list|ls|--help|-h) fast_path=1 ;;
+    esac ;;
+esac
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from repo_guard import gh_wrapper
+if [ "$fast_path" -eq 1 ]; then
+  unset ACTIONS_POLICY_CHECKED
+  if [ -n "${REPO_GUARD_GH:-}" ]; then
+    exec "$REPO_GUARD_GH" "$@"
+  fi
+  self_real=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
+  actions_guard="$HOME/Work/agent_config/shims/gh"
+  actions_real=$(readlink -f -- "$actions_guard" 2>/dev/null || printf '%s' "$actions_guard")
+  old_ifs=$IFS
+  set -f
+  IFS=:
+  for dir in $PATH; do
+    [ -n "$dir" ] || dir=.
+    cand="$dir/gh"
+    if [ -f "$cand" ] && [ -x "$cand" ]; then
+      cand_real=$(readlink -f -- "$cand" 2>/dev/null || printf '%s' "$cand")
+      if [ "$cand_real" != "$self_real" ] && [ "$cand_real" != "$actions_real" ]; then
+        IFS=$old_ifs
+        set +f
+        exec "$cand" "$@"
+      fi
+    fi
+  done
+  IFS=$old_ifs
+  set +f
+  printf '%s\n' 'repo-guard: No gh command was found after the repo-guard wrapper.' >&2
+  exit 2
+fi
 
-if __name__ == '__main__':
-    raise SystemExit(gh_wrapper(sys.argv[1:]))
+actions_guard="$HOME/Work/agent_config/shims/gh"
+if [ "${ACTIONS_POLICY_CHECKED:-}" != "1" ] && [ -x "$actions_guard" ]; then
+  exec "$actions_guard" "$@"
+fi
+unset ACTIONS_POLICY_CHECKED
+
+self_real=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
+self_dir=$(CDPATH= cd -- "$(dirname -- "$self_real")" && pwd)
+repo_root=$(dirname -- "$self_dir")
+exec python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from repo_guard import gh_wrapper; raise SystemExit(gh_wrapper(sys.argv[2:]))' "$repo_root" "$@"
