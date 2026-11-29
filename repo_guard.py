@@ -169,19 +169,8 @@ def install(skill_dirs=None):
 
 def write_report(repo, audit):
     state = state_dir(repo)
-    destination = repo / 'reports/report.html'
-    if git(repo, 'ls-files', '--', 'reports/report.html').strip():
-        # A generated review must not replace an existing tracked document.
-        destination = state / 'report.html'
-    else:
-        exclude = Path(git(repo, 'rev-parse', '--git-path', 'info/exclude').decode().strip())
-        if not exclude.is_absolute():
-            exclude = repo / exclude
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        content = exclude.read_text() if exclude.exists() else ''
-        if '/reports/report.html' not in content.splitlines():
-            with exclude.open('a') as target:
-                target.write('\n/reports/report.html\n')
+    # Keep private audit HTML outside the candidate repository, next to audit.json.
+    destination = state / 'report.html'
     record = load(state / 'review.json', {})
     source = state / 'review.html'
     valid = (record.get('snapshot') == audit['snapshot'] and source.is_file() and
@@ -209,6 +198,12 @@ WORKTREE_PATH_RE = re.compile(
 )
 GUARD_COMMIT_RE = re.compile(r'guard-commit:([0-9a-f]{40,64})')
 HUNK_RE = re.compile(r'@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@')
+# Catch real Tailscale tailnet hostnames (e.g. box.tail1234.ts.net) without banning the product name "Tailscale".
+TAILSCALE_URL_RE = re.compile(
+    r'(?<![A-Za-z0-9_.-])(?!(?:example|sample|placeholder|host|node|myhost|your-host|box)\.)'
+    r'[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net\b',
+    re.I,
+)
 
 
 @lru_cache(maxsize=32)
@@ -227,7 +222,10 @@ def _compile_privacy_rules(private_terms, private_words, private_domains,
                                  re.I)))
     if private_domains:
         domains = sorted(private_domains, key=len, reverse=True)
-        rules.append(('private-domain', re.compile('|'.join(re.escape(t) for t in domains), re.I)))
+        rules.append(('private-domain',
+                      re.compile(r'(?<![A-Za-z0-9_-])(?:' + '|'.join(re.escape(t) for t in domains) + r')(?![A-Za-z0-9-])',
+                                 re.I)))
+    rules.append(('private-domain', TAILSCALE_URL_RE))
     if private_emails:
         emails = sorted(private_emails, key=len, reverse=True)
         rules.append(('private-email', re.compile('|'.join(re.escape(t) for t in emails), re.I)))

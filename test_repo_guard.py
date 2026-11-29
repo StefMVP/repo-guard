@@ -1467,6 +1467,16 @@ class ReflectImprovementsTest(unittest.TestCase):
             self.assertEqual(prep_data['findings'], [])
             self.assertTrue(Path(prep_data['audit_path']).exists())
             self.assertTrue(Path(prep_data['report_path']).exists())
+            # Report stays outside the candidate repository (in XDG state dir)
+            self.assertFalse((repo / 'reports').exists())
+            self.assertTrue(Path(prep_data['report_path']).is_relative_to(root / 'state'))
+
+    def test_tailscale_product_name_allowed_but_tailnet_urls_blocked(self):
+        cfg = {'private_terms': [], 'private_words': [], 'private_domains': [], 'private_emails': []}
+        self.assertEqual(guard.privacy('Connect over Tailscale or example.ts.net in docs.\n', 'README.md', cfg), [])
+        hits = guard.privacy('SSH to https://lab-box.tail9a1b.ts.net:8443/api\n', 'README.md', cfg)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]['rule'], 'private-domain')
 
 
 if __name__ == '__main__':
