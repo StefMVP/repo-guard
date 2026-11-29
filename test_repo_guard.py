@@ -1398,5 +1398,76 @@ class GhShimTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), [path, str(self.shim), None])
 
 
+class ReflectImprovementsTest(unittest.TestCase):
+    def test_init_and_local_only_errors_and_json_output(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / 'new-repo'
+            subprocess.run(['git', 'init', '-b', 'main', str(repo)], check=True, capture_output=True)
+            (repo / 'README.md').write_text('# Demo\n')
+            (repo / 'LICENSE').write_text('MIT License\n')
+            subprocess.run(
+                ['git', '-C', str(repo), '-c', 'user.name=owner', '-c', 'user.email=owner@users.noreply.github.com',
+                 'add', '.'],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ['git', '-C', str(repo), '-c', 'user.name=owner', '-c', 'user.email=owner@users.noreply.github.com',
+                 'commit', '-m', 'init'],
+                check=True,
+                capture_output=True,
+            )
+
+            cfg_dir = root / 'cfg' / 'repo-guard'
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / 'policy.toml').write_text(
+                'private_terms = []\nprivate_words = []\nprivate_domains = []\n'
+                'private_emails = []\npublic_authors = ["owner <owner@users.noreply.github.com>"]\n'
+            )
+            (cfg_dir / 'betterleaks.toml').write_text('[extend]\nuseDefault = true\n')
+
+            env = {
+                **os.environ,
+                'XDG_CONFIG_HOME': str(root / 'cfg'),
+                'XDG_STATE_HOME': str(root / 'state'),
+            }
+            # 1. Missing origin without --target must give a clear actionable error (not 'git failed')
+            bad = subprocess.run(
+                [str(HERE / 'bin/repo-guard'), 'prepare-public', '--repo', str(repo), '--local-only'],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn('--target OWNER/REPO', bad.stderr)
+
+            # 2. repo-guard init sets noreply author, publicRepository, and candidate hooks
+            init_res = subprocess.run(
+                [str(HERE / 'bin/repo-guard'), 'init', '--repo', str(repo), '--target', 'owner/new-repo'],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(init_res.returncode, 0, init_res.stderr)
+            init_data = json.loads(init_res.stdout)
+            self.assertEqual(init_data['author'], 'owner <owner@users.noreply.github.com>')
+            self.assertEqual(init_data['profile'], 'candidate')
+
+            # 3. prepare-public --json emits structured JSON directly
+            prep = subprocess.run(
+                [str(HERE / 'bin/repo-guard'), 'prepare-public', '--repo', str(repo),
+                 '--local-only', '--target', 'owner/new-repo', '--json'],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(prep.returncode, 0, prep.stderr)
+            prep_data = json.loads(prep.stdout)
+            self.assertEqual(prep_data['findings'], [])
+            self.assertTrue(Path(prep_data['audit_path']).exists())
+            self.assertTrue(Path(prep_data['report_path']).exists())
+
+
 if __name__ == '__main__':
     unittest.main()
