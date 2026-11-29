@@ -17,7 +17,9 @@ approval. Do not ask to publish when the user asked to keep it private.
 
 ## Review
 
-1. Run `repo-guard prepare-public --repo CHECKOUT` and read its `audit.json`.
+1. Run `repo-guard prepare-public --repo CHECKOUT --json` (or read `audit.json`).
+   For a brand-new local repository, run `repo-guard init --repo CHECKOUT --target OWNER/REPO`
+   first so the noreply author and `candidate` hooks are set from commit 1.
    A failed or partial scan is not clean. For deliberate fixture data or a
    reviewed public author, inspect the exact hit, run `repo-guard
    approve-finding --repo CHECKOUT --fingerprint HASH --note REASON`, then
@@ -61,10 +63,12 @@ Create a requested repository private, with Actions disabled before the first
 push unless the user asks for Actions:
 
 ```sh
-gh repo create OWNER/NEW_REPO --private --source CLEAN_COPY --remote origin
-gh api --method PUT repos/OWNER/NEW_REPO/actions/permissions -F enabled=false
-git push -u origin main
+repo-actions create OWNER/NEW_REPO --source CLEAN_COPY --confirm-create OWNER/NEW_REPO --push
 ```
+
+(On hosts without `repo-actions`, create private via `gh repo create`, disable
+Actions via `gh api --method PUT repos/OWNER/NEW_REPO/actions/permissions -F enabled=false`,
+then push.)
 
 Run the full audit after the push. If the user renamed an old repository to
 free its name, repoint each old clone first: a reused name stops the redirect.

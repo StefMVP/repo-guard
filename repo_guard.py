@@ -1014,7 +1014,14 @@ def prepare(repo, local_only=False, target=None):
     current = git(repo, 'config', '--get', 'repoGuard.profile', allowed=(0, 1)).decode().strip()
     if local_only:
         source = load(state_dir(repo) / 'clean-source.json', {})
-        name = target or source.get('source_repository') or github_name(repo)
+        name = target or source.get('source_repository')
+        if not name:
+            try:
+                name = github_name(repo)
+            except GuardError as exc:
+                raise GuardError(
+                    'No origin remote found. Pass --target OWNER/REPO for a local-only audit before repository creation.'
+                ) from exc
         git(repo, 'config', '--local', 'repoGuard.publicRepository', name)
         surface = {'repository': {'full_name': name, 'private': None},
                    'resources': {}, 'scope': 'local'}
@@ -1577,7 +1584,28 @@ def file_history(repo, revision, upstream, paths):
     return result
 
 
+def init_repo(repo, target):
+    """Configure a new checkout for public-ready development: noreply author, target, and candidate hooks."""
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', target):
+        raise GuardError('Use an exact OWNER/REPO as the planned target.')
+    owner = target.split('/', 1)[0]
+    noreply = f'{owner}@users.noreply.github.com'
+    git(repo, 'config', '--local', 'user.name', owner)
+    git(repo, 'config', '--local', 'user.email', noreply)
+    git(repo, 'config', '--local', 'repoGuard.publicRepository', target)
+    enabled = enable(repo, 'candidate')
+    return {
+        'repo': str(repo),
+        'target': target,
+        'author': f'{owner} <{noreply}>',
+        'profile': enabled['profile'],
+        'hooks': enabled['hooks'],
+    }
+
+
 DESCRIPTIONS = {
+    'init': 'Configure a new checkout with a GitHub noreply author, planned OWNER/REPO target, '
+            'and candidate hooks so commits start public-ready.',
     'clean-history': 'Copy the current tracked files and the local Git excludes of a clean, private GitHub '
                      'repository into a new repository with one commit by your GitHub noreply address. The '
                      'source does not change. Then run prepare-public --local-only --target OWNER/NEW_REPO '
@@ -1604,9 +1632,11 @@ def main(argv=None):
     history.add_argument('--revision', default='HEAD')
     history.add_argument('--upstream', required=True, help='Local upstream ref to compare; does not fetch')
     history.add_argument('paths', nargs='+', help='Source paths; save output outside the candidate repository')
-    for name in ('enable', 'check', 'hook', 'prepare-public', 'review', 'publish', 'status', 'approve-binary', 'approve-finding', 'clean-history'):
+    for name in ('init', 'enable', 'check', 'hook', 'prepare-public', 'review', 'publish', 'status', 'approve-binary', 'approve-finding', 'clean-history'):
         sub = commands.add_parser(name, description=DESCRIPTIONS.get(name))
         sub.add_argument('--repo', type=Path, default=Path.cwd())
+        if name == 'init':
+            sub.add_argument('--target', required=True, help='Planned OWNER/REPO (sets noreply author and candidate hooks)')
         if name == 'enable':
             sub.add_argument('--profile', choices=('private', 'candidate'), default='candidate')
             sub.add_argument('--allow-private', action='store_true',
@@ -1628,6 +1658,8 @@ def main(argv=None):
             sub.add_argument('--local-only', action='store_true',
                              help='Audit local history only; a full GitHub audit is still required for publication')
             sub.add_argument('--target', help='Planned OWNER/REPO for a local-only audit before creation')
+            sub.add_argument('--json', action='store_true',
+                             help='Print compact JSON summary including findings and report paths')
         if name == 'clean-history':
             sub.add_argument('--destination', type=Path, required=True,
                              help='New repository path, for example CHECKOUT/.worktrees/public-source')
@@ -1659,6 +1691,8 @@ def main(argv=None):
             result = file_history(repo, args.revision, args.upstream, args.paths)
             print(json.dumps(result, indent=2))
             return int(any(item['history_status'] == 'unknown' for item in result['files']))
+        elif args.action == 'init':
+            print(json.dumps(init_repo(repo, args.target), indent=2))
         elif args.action == 'enable':
             print(json.dumps(enable(repo, args.profile, args.allow_private), indent=2))
         elif args.action == 'check':
@@ -1672,6 +1706,15 @@ def main(argv=None):
             return int(emit(hook(repo, args.event, args.arguments, data)))
         elif args.action == 'prepare-public':
             result = prepare(repo, local_only=args.local_only, target=args.target)
+            if args.json:
+                print(json.dumps({
+                    'findings': result['findings'],
+                    'audit_path': str(state_dir(repo) / 'audit.json'),
+                    'report_path': result['report_path'],
+                    'snapshot': result['snapshot'],
+                    'profile': 'candidate' if public_profile(repo) else 'private',
+                }, indent=2))
+                return int(bool(result['findings']))
             emit(result['findings'], f'See {result["report_path"]} for all findings.')
             print(f'Code and content review required. Audit: {state_dir(repo) / "audit.json"}')
             print(f'HTML report: {result["report_path"]}')
