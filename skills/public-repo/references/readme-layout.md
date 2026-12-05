@@ -24,12 +24,34 @@ Use this layout for a public README. Apply the
 7. **Quick start.** The dependencies, then one code block that gives a useful
    result, then the step that opens it.
 8. **Try it without setup.** A demo or sample-data command, when the project has one.
-9. **Configure.** One code block with each setting and a short comment.
-10. **Details.** Long reference text in collapsed `<details>` blocks.
-11. **Security**, **Develop** and **License**, each short.
+9. **Compared with other tools.** When well-known alternatives exist, one table.
+   See [Comparison](#comparison).
+10. **Configure.** One code block with each setting and a short comment.
+11. **Details.** Long reference text in collapsed `<details>` blocks.
+12. **Security** in a collapsed `<details>` block, unless security is the
+    product. Then **Develop** and **License**, each short.
 
 Drop a section that has no content for the project. Do not add sections that
 are not in this list.
+
+## Comparison
+
+Add it when a reader will ask "why not X?". Skip it when no real alternative
+exists.
+
+- Rows: this project first, then two to four alternatives that readers know.
+  Link each one to its own repository or documentation.
+- Columns: three to five facts that decide the choice (for example
+  credential, read-only, setup, cost). Values are short: Yes, No, a number or
+  two or three words.
+- Take each value from the alternative's own README or documentation, and
+  check it on the day you write it. Do not guess. If a fact is unclear, leave
+  the column out.
+- Include a column where an alternative is better. A fair table is believed.
+- Under the table, one or two sentences: when to use this project, and when to
+  use an alternative.
+- Record the sources and the check date in the private review, not in the
+  README.
 
 ## Light and dark images
 
