@@ -414,8 +414,9 @@ def privacy_history(text, config):
                 number = new_line
                 new_line += 1
             elif line.startswith('-'):
-                number = old_line
+                # A removed line is already in an earlier commit; that commit's added line is the finding.
                 old_line += 1
+                continue
             elif line.startswith(' '):
                 number = new_line
                 new_line += 1
