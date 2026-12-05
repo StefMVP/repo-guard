@@ -1474,9 +1474,19 @@ class ReflectImprovementsTest(unittest.TestCase):
     def test_tailscale_product_name_allowed_but_tailnet_urls_blocked(self):
         cfg = {'private_terms': [], 'private_words': [], 'private_domains': [], 'private_emails': []}
         self.assertEqual(guard.privacy('Connect over Tailscale or example.ts.net in docs.\n', 'README.md', cfg), [])
-        hits = guard.privacy('SSH to https://lab-box.tail9a1b.ts.net:8443/api\n', 'README.md', cfg)
+        host = 'lab-box.tail9a1b' + '.ts.net'  # split so the staged scan of this file stays clean
+        hits = guard.privacy(f'SSH to https://{host}:8443/api\n', 'README.md', cfg)
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]['rule'], 'private-domain')
+
+    def test_history_scan_skips_removed_lines(self):
+        cfg = {'private_terms': [], 'private_words': [], 'private_domains': [], 'private_emails': []}
+        host = 'lab-box.tail9a1b' + '.ts.net'
+        patch = (f'guard-commit:{"a" * 40}\nfix\ndiff --git a/t.py b/t.py\n--- a/t.py\n+++ b/t.py\n'
+                 f'@@ -3,1 +3,1 @@\n-old = "{host}"\n+new = "x"\n')
+        self.assertEqual(guard.privacy_history(patch, cfg), [])
+        hits = guard.privacy_history(patch.replace('+new = "x"', f'+new = "{host}"'), cfg)
+        self.assertEqual([(h['rule'], h['path'], h['line']) for h in hits], [('private-domain', 't.py', 3)])
 
 
 if __name__ == '__main__':
