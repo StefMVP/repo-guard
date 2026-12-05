@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import readme_preview
 import report_html
 
 ROOT = Path(__file__).resolve().parent
@@ -1633,6 +1634,10 @@ def main(argv=None):
     text.add_argument('--profile', choices=('candidate', 'private'), default='candidate')
     text.add_argument('--target', help='OWNER/REPO whose own links are allowed')
     text.add_argument('--linked-gists', action='store_true', help='Also read and check each gist that the text links')
+    preview = commands.add_parser('readme-preview', description='Render each README as GitHub does, in light and '
+                                  'dark mode, with the live GitHub version for comparison, into one local HTML page.')
+    preview.add_argument('--repo', type=Path, action='append', required=True, help='Checkout to show (repeat for more)')
+    preview.add_argument('--output', type=Path, required=True, help='HTML file to write; keep it outside Git')
     history = commands.add_parser('file-history', help='Print private Git evidence before an extraction loses its history')
     history.add_argument('--repo', type=Path, default=Path.cwd())
     history.add_argument('--revision', default='HEAD')
@@ -1689,6 +1694,9 @@ def main(argv=None):
                 contents += linked_gists(contents, real_gh())
             findings = check_texts(contents, args.profile, config)
             return int(emit(findings))
+        if args.action == 'readme-preview':
+            print(json.dumps(readme_preview.preview(args.repo, args.output, real_gh()), indent=2))
+            return 0
         if args.action == 'enable' and args.global_hooks:
             print(json.dumps(enable_global(), indent=2))
             return 0

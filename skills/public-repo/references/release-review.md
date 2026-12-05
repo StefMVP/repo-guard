@@ -7,7 +7,8 @@ confirmed bugs, inspection findings and optional improvements.
 ## README
 
 Apply the user's writing rules. Keep the README short: purpose, installation,
-configuration and use. Add a limit only when it changes a user's setup or action.
+configuration and use. Use the [README layout](readme-layout.md) for order,
+badges, light and dark images and the media script. Add a limit only when it changes a user's setup or action.
 
 - Start with what the project does. Give the shortest path to a useful result.
 - State dependencies before the commands that need them. Use portable paths.
