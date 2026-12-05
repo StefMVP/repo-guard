@@ -70,6 +70,18 @@ repo-guard enable --repo path/to/project --profile candidate
 
 `install` downloads Betterleaks 1.9.0 and checks its pinned SHA-256 checksum. It links the `public-repo` agent skill into `~/.claude/skills` and `~/.codex/skills` when they exist (`--skills-dir DIR` selects other folders).
 
+## Compared with other tools
+
+| Tool | Credential rules | Live key check | Private names and paths | GitHub text | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| **repo-guard** | 460+ (Betterleaks) | No | Built-in policy | Before `gh` posts | Linux, macOS |
+| [Betterleaks](https://github.com/betterleaks/betterleaks) | 460+ | Opt-in | Custom regex | Scan after posting | Linux, macOS, Windows |
+| [TruffleHog](https://github.com/trufflesecurity/trufflehog) | 800+ | Yes | Custom regex | Scan after posting | Linux, macOS, Windows |
+| [git-secrets](https://github.com/awslabs/git-secrets) | AWS only | No | Custom regex | No | Linux, macOS, Windows |
+| [GitHub secret scanning](https://docs.github.com/en/code-security/secret-scanning/introduction/about-secret-scanning) | 470 | Opt-in | Paid custom regex | Scan after posting | On GitHub |
+
+Use repo-guard to keep your private names and paths out of a repository and its GitHub text, and to make a private repository public after one audit. Use TruffleHog or GitHub secret scanning to find out if a key is live; `publish` turns on GitHub secret scanning, so you can use both.
+
 ## Configure
 
 `install` copies the [example policy](examples/policy.toml) to `~/.config/repo-guard/policy.toml` if you have none.
