@@ -1108,6 +1108,11 @@ def prepare(repo, local_only=False, target=None):
         output.append(finding('missing-readme', 'README.md'))
     if not any(re.fullmatch(r'(?:LICEN[CS]E|COPYING)(?:\..*)?', item, re.I) for item in files):
         output.append(finding('missing-license', 'LICENSE'))
+    for readme in sorted(item for item in files if '/' not in item and item.lower().startswith('readme')):
+        text = git(repo, 'show', f'HEAD:{readme}').decode(errors='replace')
+        for number, line in enumerate(text.splitlines(), 1):
+            if re.match(r'#{1,6}\s+(?:testing|tests|validation|release checklist)\s*$', line, re.I):
+                output.append(finding('readme-checklist', readme, number))
     result = {'snapshot': snapshot(repo, surface), 'head': git(repo, 'rev-parse', 'HEAD').decode().strip(),
               'github': {'full_name': name, 'private': surface['repository']['private'],
                          'description': surface['repository'].get('description'),
@@ -1487,6 +1492,8 @@ FIXES = {
     'binary-review': 'binary-review: inspect the file, then run repo-guard approve-binary FILE --note REASON.',
     'large-file': 'large-file: remove the large file or inspect it, then run repo-guard approve-binary FILE --note REASON.',
     'media-review': 'media-review: inspect each image or archive. For a current file, run repo-guard approve-binary FILE --note REASON. For deleted historical media, use repo-guard clean-history.',
+    'readme-checklist': 'readme-checklist: remove the Testing, Validation or release checklist section from the '
+                        'README; keep proof in the private review. For an approved section, use approve-finding.',
     'credential': 'Credential: remove it. For a fake test value, run repo-guard check --json, then '
                   'repo-guard approve-finding --fingerprint HASH --note REASON.',
 }
