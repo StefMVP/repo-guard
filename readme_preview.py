@@ -222,26 +222,29 @@ for (const r of D.repos) sel.add(new Option(r.name.split('/')[1] + (r.current ? 
 const img = h => h.replace(/rgimg:([0-9a-f]{16})/g, (_, k) => D.images[k] || '');
 function doc(html, theme) {
   const pad = s.width === 'phone' ? 16 : 32;
-  return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>${D.css[theme]}
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${D.css[theme]}
 html,body{margin:0;background:${BG[theme]};color-scheme:${theme}}
 .box{border:1px solid ${LINE[theme]};border-radius:6px;background:${BG[theme]}}
 .tab{padding:8px 16px;border-bottom:1px solid ${LINE[theme]};font:600 14px -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;color:${MUTED[theme]}}
 .markdown-body{padding:${pad}px;background:${BG[theme]}}
 [data-missing]{outline:2px dashed #d1242f;min-width:40px;min-height:20px}</style></head>
-<body><div class="box"><div class="tab">README</div><article class="markdown-body">${img(html)}</article></div></body></html>`;
+<body><div class="box"><div class="tab">README</div><article class="markdown-body">${img(html)}</article></div>
+<script>for (const a of document.links) a.target = '_blank';
+const post = () => parent.postMessage({readmeHeight: document.documentElement.scrollHeight}, '*');
+new ResizeObserver(post).observe(document.documentElement); addEventListener('load', post); post();<\/script></body></html>`;
 }
 function frame(html, theme) {
   const f = document.createElement('iframe');
   f.style.width = WIDTH[s.width] + 'px';
   f.style.height = '400px';
   f.srcdoc = doc(html, theme);
-  f.onload = () => {
-    const b = f.contentDocument.documentElement;
-    const fit = () => { f.style.height = b.scrollHeight + 'px'; };
-    new ResizeObserver(fit).observe(b); fit();
-  };
   return f;
 }
+// A sandboxed host (no same origin) blocks contentDocument, so each frame posts its own height.
+addEventListener('message', e => {
+  const f = [...document.querySelectorAll('iframe')].find(x => x.contentWindow === e.source);
+  if (f && e.data?.readmeHeight) f.style.height = e.data.readmeHeight + 'px';
+});
 function show() {
   const r = D.repos.find(x => x.name === s.repo) || D.repos[0];
   if (!r) { document.getElementById('out').innerHTML = '<p class="empty">No repositories.</p>'; return; }
