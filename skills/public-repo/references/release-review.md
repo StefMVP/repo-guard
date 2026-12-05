@@ -14,8 +14,9 @@ configuration and use. Add a limit only when it changes a user's setup or action
 - Explain a command's output only when it is not clear from the command.
 - Keep the full option list in CLI help. Move a rule that a program can
   enforce into code or a check, not README prose.
-- Do not add Testing, Validation or release checklist sections. Add
-  contributor instructions only when the user asks. Put proof in the review.
+- Add contributor instructions only when the user asks. Put proof in the
+  review. `prepare-public` flags Testing, Validation and release checklist
+  sections.
 - Remove process narration, screenshot-production captions, implementation
   notes, audit status, disclaimers and provenance that do not help the reader
   use the project. A product image does not need a paragraph about its capture.
