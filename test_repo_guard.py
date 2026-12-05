@@ -1295,7 +1295,7 @@ class GuardTest(unittest.TestCase):
         self.assertIn('media-review', {item['rule'] for item in audit['findings']})
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(guard.main(['approve-binary', '--repo', str(self.repo),
-                                         'docs/shot.png', '--note', 'Sample data only']), 0)
+                                         str(shot), '--note', 'Sample data only']), 0)
         clean = guard.prepare(self.repo, local_only=True, target='owner/project')
         self.assertNotIn('media-review', {item['rule'] for item in clean['findings']})
 
