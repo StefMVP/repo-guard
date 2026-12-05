@@ -174,6 +174,12 @@ repo-guard publish --repo path/to/project --confirm OWNER/REPO
 
 To publish without the old history, `repo-guard clean-history` makes a copy with one new commit. See `repo-guard clean-history --help`.
 
+To read a README as GitHub shows it, in light and dark mode, before you push:
+
+```sh
+repo-guard readme-preview --repo path/to/project --output preview.html
+```
+
 The [public-repo skill](skills/public-repo/SKILL.md) gives an agent these steps and the review criteria.
 
 </details>
