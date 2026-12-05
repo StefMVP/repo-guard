@@ -1748,10 +1748,11 @@ def main(argv=None):
                      'hooks': {event: git(repo, 'hook', 'list', event, allowed=(0, 1)).decode().strip() for event in EVENTS}}
             print(json.dumps(value, indent=2))
         elif args.action == 'approve-binary':
-            blob = git(repo, 'show', ':' + args.file.as_posix())
+            file = args.file.resolve().relative_to(repo.resolve()) if args.file.is_absolute() else args.file
+            blob = git(repo, 'show', ':' + file.as_posix())
             state = state_dir(repo) / 'binary-reviews.json'
             records = load(state, {})
-            records[hashlib.sha256(blob).hexdigest()] = {'path': args.file.as_posix(), 'note': args.note}
+            records[hashlib.sha256(blob).hexdigest()] = {'path': file.as_posix(), 'note': args.note}
             save(state, records)
             print('Recorded content review for this exact staged binary.')
         elif args.action == 'approve-finding':
