@@ -72,7 +72,7 @@ Each finding prints its fix. To approve a fake test value or a reviewed image:
 ```sh
 repo-guard check --repo . --json
 repo-guard approve-finding --repo . --fingerprint HASH --note 'Fake token in a test'
-repo-guard approve-binary docs/screen.png --repo . --note 'Sample data only'
+repo-guard approve-binary docs/screen.png docs/demo.webp --repo . --note 'Sample data only'
 ```
 
 An approval covers only that exact value and source.

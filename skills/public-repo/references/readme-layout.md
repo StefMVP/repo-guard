@@ -89,8 +89,12 @@ Keep the media reproducible. Add one script (for example
   under 20 seconds.
 
 Use only public sample data. Inspect each image for private names, paths,
-accounts and hostnames before you commit it. Approve each binary with
-`repo-guard approve-binary`.
+accounts and hostnames before you commit it. Approve them in one command:
+`repo-guard approve-binary docs/readme/* --note 'Sample data only'`.
+
+For captures, `uv run --with playwright python scripts/readme_media.py` with
+`/usr/bin/chromium` needs no project dependency. Node Playwright needs
+`NODE_PATH` set to its global install.
 
 ## Preview
 
@@ -100,6 +104,8 @@ Before release, render the README as GitHub does, in both themes:
 repo-guard readme-preview --repo CHECKOUT [--repo CHECKOUT ...] --output report.html
 ```
 
-The preview uses the GitHub Markdown API and the GitHub stylesheet. Read each
+The preview uses the GitHub Markdown API and the GitHub stylesheet. It shows
+missing images, images with no alt text, `<picture>` blocks with no dark source
+and media over 3 MB in the page header. Read each
 page in light and dark mode before you push. Check the Phone width too: a floated
 demo makes the text next to it narrow on a phone.

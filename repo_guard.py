@@ -1676,7 +1676,7 @@ def main(argv=None):
                              help='New repository path, for example CHECKOUT/.worktrees/public-source')
             sub.add_argument('--confirm', required=True, help='OWNER/REPO of the clean, private source repository')
         if name == 'approve-binary':
-            sub.add_argument('file', type=Path)
+            sub.add_argument('files', type=Path, nargs='+', metavar='FILE')
             sub.add_argument('--note', required=True)
         if name == 'approve-finding':
             sub.add_argument('--fingerprint', required=True)
@@ -1748,13 +1748,14 @@ def main(argv=None):
                      'hooks': {event: git(repo, 'hook', 'list', event, allowed=(0, 1)).decode().strip() for event in EVENTS}}
             print(json.dumps(value, indent=2))
         elif args.action == 'approve-binary':
-            file = args.file.resolve().relative_to(repo.resolve()) if args.file.is_absolute() else args.file
-            blob = git(repo, 'show', ':' + file.as_posix())
             state = state_dir(repo) / 'binary-reviews.json'
             records = load(state, {})
-            records[hashlib.sha256(blob).hexdigest()] = {'path': file.as_posix(), 'note': args.note}
+            for item in args.files:
+                file = item.resolve().relative_to(repo.resolve()) if item.is_absolute() else item
+                blob = git(repo, 'show', ':' + file.as_posix())
+                records[hashlib.sha256(blob).hexdigest()] = {'path': file.as_posix(), 'note': args.note}
             save(state, records)
-            print('Recorded content review for this exact staged binary.')
+            print(f'Recorded content review for {len(args.files)} exact staged file(s).')
         elif args.action == 'approve-finding':
             approve_finding(repo, args.fingerprint, args.note)
         return 0

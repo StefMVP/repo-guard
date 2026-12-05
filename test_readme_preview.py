@@ -48,5 +48,14 @@ class ReadmePreviewTest(unittest.TestCase):
         self.assertEqual(len(self.images), 3)
 
 
+    def test_layout_warnings(self):
+        html = ('<img src="a.png" alt=""><img src="b.png" alt="B">'
+                '<picture><img src="c.png" alt="C"></picture>')
+        warnings = preview.layout_warnings(html, {'big.webp': 4_000_000, 'small.png': 10})
+        self.assertEqual(warnings, ['no alt text: a.png', 'picture with no dark source',
+                                    'big.webp is 4.0 MB (limit 3 MB)'])
+        self.assertEqual(preview.layout_warnings(HTML.replace('alt="gone"', 'alt="G"'), {}), [])
+
+
 if __name__ == '__main__':
     unittest.main()
