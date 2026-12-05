@@ -97,7 +97,7 @@ def theme_html(html, theme):
     return IMG.sub(lambda img: '' if f'#gh-{other}-mode-only"' in img[0] else img[0], html)
 
 
-def localize(html, source, readme, name, branch, images):
+def localize(html, source, readme, name, branch, images, sizes=None):
     """Inline repository images by content hash; point other relative links at GitHub."""
     base = PurePosixPath(readme).parent
 
@@ -121,6 +121,8 @@ def localize(html, source, readme, name, branch, images):
         data = source.read(path)
         if data is None:
             return f'{key}="missing:{escape(path)}" data-missing="{escape(path)}"'
+        if sizes is not None:
+            sizes[path] = len(data)
         digest = hashlib.sha256(data).hexdigest()[:16]
         if digest not in images:
             kind = mimetypes.guess_type(path)[0] or 'application/octet-stream'
@@ -139,9 +141,25 @@ def version(repo, ref, name, branch, gh, images):
     if readme is None:
         return None
     html = render_markdown(gh, text, name)
-    themes = {theme: localize(theme_html(html, theme), source, readme, name, branch, images) for theme in THEMES}
+    sizes = {}
+    themes = {theme: localize(theme_html(html, theme), source, readme, name, branch, images, sizes) for theme in THEMES}
     missing = sorted(set(re.findall(r'data-missing="([^"]*)"', themes['light'] + themes['dark'])))
-    return {'readme': readme, 'text': text, 'missing': missing, **themes}
+    return {'readme': readme, 'text': text, 'missing': missing, 'warnings': layout_warnings(html, sizes), **themes}
+
+
+def layout_warnings(html, sizes):
+    """Find README layout problems that a program can see."""
+    warnings = []
+    for tag in IMG.findall(html):
+        alt = re.search(r'\balt="([^"]*)"', tag)
+        src = re.search(r'\bsrc="([^"]*)"', tag)
+        if not (alt and alt[1].strip()):
+            warnings.append(f'no alt text: {src[1] if src else tag[:60]}')
+    for inner in PICTURE.findall(html):
+        if not re.search(r'prefers-color-scheme:\s*dark', inner):
+            warnings.append('picture with no dark source')
+    warnings += [f'{path} is {size / 1e6:.1f} MB (limit 3 MB)' for path, size in sorted(sizes.items()) if size > 3e6]
+    return warnings
 
 
 def collect(repos, gh):
@@ -178,6 +196,7 @@ def preview(repos, output, gh):
     return {'output': str(output), 'repos': [
         {'name': item['name'], 'path': item['path'], 'branch': item['branch'], 'head': item['head'],
          'readme': (item['new'] or {}).get('readme'), 'missing': (item['new'] or {}).get('missing', []),
+         'warnings': (item['new'] or {}).get('warnings', []),
          'changed': item['current'] is not None}
         for item in entries]}
 
@@ -257,6 +276,7 @@ function show() {
   const meta = [`<code>${r.branch}@${r.head}</code>`, `<code>${r.path}</code>`];
   if (r.dirty) meta.push('<span class="warn">uncommitted changes</span>');
   if (v?.missing?.length) meta.push(`<span class="warn">missing: ${v.missing.join(', ')}</span>`);
+  if (v?.warnings?.length) meta.push(`<span class="warn">${v.warnings.join('; ')}</span>`);
   document.getElementById('meta').innerHTML = meta.join(' &middot; ');
   const out = document.getElementById('out');
   out.innerHTML = '';
