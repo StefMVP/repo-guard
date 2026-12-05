@@ -43,7 +43,11 @@ GitHub selects the image for the reader's theme:
 ```
 
 Make each capture in both themes. The banner and demo can use one dark image
-when they have their own background.
+when they have their own background. When the app has no dark theme, put the same light capture
+in a light and a dark window frame. Do not invent a dark UI.
+
+Terminal and text captures must be readable without a click: use at most two
+columns for them in the screens table.
 
 ## Media script
 
