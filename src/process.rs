@@ -107,11 +107,21 @@ pub fn run(
             .unwrap_or(&args[0]);
         GuardError::new(format!("{name} failed to start. No scan result was accepted."))
     })?;
-    if let Some(input) = data
-        && let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(input);
+    let output = std::thread::scope(|s| -> std::io::Result<Output> {
+        let writer = data.and_then(|input| {
+            child.stdin.take().map(|mut stdin| {
+                s.spawn(move || {
+                    let _ = stdin.write_all(input);
+                    drop(stdin);
+                })
+            })
+        });
+        let out = child.wait_with_output();
+        if let Some(handle) = writer {
+            let _ = handle.join();
         }
-    let output = child.wait_with_output()?;
+        out
+    })?;
     let code = output.status.code().unwrap_or(-1);
     if !allowed.contains(&code) {
         let name = Path::new(&args[0])
@@ -375,4 +385,19 @@ pub fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
     hex::encode(hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_streams_large_stdin_and_stdout_without_pipe_deadlock() {
+        // 256 KiB exceeds the 64 KiB Linux pipe buffer by 4x on both stdin and stdout.
+        let payload: Vec<u8> = (0..262_144).map(|i| b'a' + (i % 26) as u8).collect();
+        let out = run(&["cat".to_string()], None, Some(&payload), &[0], None)
+            .expect("cat should echo 256 KiB without deadlocking");
+        assert_eq!(out.stdout.len(), payload.len());
+        assert_eq!(out.stdout, payload);
+    }
 }
