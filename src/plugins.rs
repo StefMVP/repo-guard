@@ -327,10 +327,20 @@ fn invoke_plugin(
             };
         }
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(&payload);
-    }
-    let output = match child.wait_with_output() {
+    let output = match std::thread::scope(|s| -> std::io::Result<std::process::Output> {
+        let writer = child.stdin.take().map(|mut stdin| {
+            let bytes = &payload;
+            s.spawn(move || {
+                let _ = stdin.write_all(bytes);
+                drop(stdin);
+            })
+        });
+        let out = child.wait_with_output();
+        if let Some(handle) = writer {
+            let _ = handle.join();
+        }
+        out
+    }) {
         Ok(o) => o,
         Err(e) => {
             return PluginOutcome::Failed {
