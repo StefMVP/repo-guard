@@ -9,7 +9,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-MIT-3fb950?style=flat-square" alt="MIT license">
-  <img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3.11 or newer">
+  <img src="https://img.shields.io/badge/rust-1.85%2B-dea584?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85 or newer">
   <img src="https://img.shields.io/badge/git-2.54%2B-f05032?style=flat-square&logo=git&logoColor=white" alt="Git 2.54 or newer">
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-8b949e?style=flat-square" alt="Linux and macOS">
 </p>
@@ -52,7 +52,7 @@
 
 ## Quick start
 
-You need Linux or macOS, Python 3.11 or newer and Git 2.54 or newer. GitHub audits also need an authenticated [GitHub CLI](https://cli.github.com/).
+You need Linux or macOS, Rust 1.85 or newer (Cargo) and Git 2.54 or newer. GitHub audits also need an authenticated [GitHub CLI](https://cli.github.com/).
 
 ```sh
 git clone https://github.com/StefMVP/repo-guard
@@ -206,7 +206,8 @@ The [public-repo skill](skills/public-repo/SKILL.md) gives an agent these steps 
 
 ```sh
 ./bin/repo-guard install   # the tests use the real pinned scanner
-python3 -m unittest discover -p 'test_*.py'
+cargo clippy --all-targets -- -D warnings
+cargo test
 uv run scripts/readme_media.py   # make docs/readme/ from a sample repository
 ```
 

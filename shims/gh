@@ -2,7 +2,7 @@
 # Check the text that gh posts to GitHub, then run the real gh.
 set -eu
 
-# Fast-path guaranteed read-only gh commands before starting Python.
+# Fast-path guaranteed read-only gh commands before starting repo-guard.
 fast_path=0
 case "${1:-}" in
   --version|-v|--help|-h|help|version|auth|status|search|browse)

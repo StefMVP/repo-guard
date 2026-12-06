@@ -265,7 +265,7 @@ fn check_local_target(
     Ok(())
 }
 
-// ---------- README Preview (parity with readme_preview.py) ----------
+// ---------- README Preview ----------
 
 fn git_preview(repo: &Path, args: &[&str], check: bool) -> Result<std::process::Output> {
     let output = Command::new("git")
