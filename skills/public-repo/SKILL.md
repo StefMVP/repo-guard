@@ -17,7 +17,10 @@ approval. Do not ask to publish when the user asked to keep it private.
 
 ## Review
 
-1. Run `repo-guard prepare-public --repo CHECKOUT --json` (or read `audit.json`).
+1. Run `repo-guard prepare-public --repo CHECKOUT --json` (or read `audit.json`),
+   `repo-guard check --repo CHECKOUT --mode tracked` for tracked-file scans, and
+   `repo-guard readme-check --repo CHECKOUT` for mechanical README checks (add
+   `--strict-public` to verify without user-global plugins).
    For a brand-new local repository, run `repo-guard init --repo CHECKOUT --target OWNER/REPO`
    first so the noreply author and `candidate` hooks are set from commit 1.
    A failed or partial scan is not clean. For deliberate fixture data or a

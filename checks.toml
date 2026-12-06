@@ -1,11 +1,11 @@
 # Declarative check graph (`fleet gate validate`, `fleet gate run --tier pre-submit|land|ci`).
-presets = ["self-hosted-actions", "testing-playbook", "python-ruff"]
+presets = ["self-hosted-actions", "testing-playbook"]
 
 [defaults]
 quiet_pass = true
 
-[check.python-ruff]
-run = "if command -v ruff >/dev/null 2>&1; then ruff check . && ruff format --check .; else python3 -m compileall -q repo_guard.py report_html.py readme_preview.py scripts/readme_media.py test_*.py; fi"
+[check.rust-clippy]
+run = "cargo clippy --all-targets -- -D warnings"
 
-[check.python-test]
-run = "python3 -m unittest discover -p 'test_*.py' -q"
+[check.rust-test]
+run = "cargo test"

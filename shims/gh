@@ -2,7 +2,7 @@
 # Check the text that gh posts to GitHub, then run the real gh.
 set -eu
 
-# Fast-path guaranteed read-only gh commands before starting Python.
+# Fast-path guaranteed read-only gh commands before starting repo-guard.
 fast_path=0
 case "${1:-}" in
   --version|-v|--help|-h|help|version|auth|status|search|browse)
@@ -83,4 +83,4 @@ unset ACTIONS_POLICY_CHECKED
 self_real=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
 self_dir=$(CDPATH= cd -- "$(dirname -- "$self_real")" && pwd)
 repo_root=$(dirname -- "$self_dir")
-exec python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from repo_guard import gh_wrapper; raise SystemExit(gh_wrapper(sys.argv[2:]))' "$repo_root" "$@"
+exec "$repo_root/bin/repo-guard" gh-wrapper -- "$@"
