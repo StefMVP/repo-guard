@@ -801,7 +801,19 @@ pub fn hook(repo: &Path, event: HookEvent, args: &[String], stdin: &[u8]) -> Res
                     continue;
                 }
                 let opts = if remote.chars().all(|c| c == '0') {
-                    vec![local.clone(), "--not".to_string(), format!("--remotes={}", args[0])]
+                    let remote_ref_prefix = format!("refs/remotes/{}", args[0]);
+                    let has_named_remote_refs = !public
+                        && !args[0].contains(':')
+                        && !args[0].contains('/')
+                        && !git(repo, &["for-each-ref", "--count=1", &remote_ref_prefix])
+                            .unwrap_or_default()
+                            .is_empty();
+                    let exclude = if public || has_named_remote_refs {
+                        format!("--remotes={}", args[0])
+                    } else {
+                        "--remotes".to_string()
+                    };
+                    vec![local.clone(), "--not".to_string(), exclude]
                 } else {
                     vec![format!("{remote}..{local}")]
                 };
