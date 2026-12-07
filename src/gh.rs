@@ -217,7 +217,7 @@ pub fn linked_gists(contents: &[(String, Vec<u8>)], gh: &str) -> Result<Vec<(Str
     let mut gists = Vec::new();
     for (_, data) in contents {
         let text = String::from_utf8_lossy(data);
-        for caps in re.captures_iter(&text).flatten() {
+        for caps in re.captures_iter(&text).map_while(|m| m.ok()) {
             if let Some(m) = caps.get(1) {
                 let id = m.as_str().to_string();
                 if seen.insert(id.clone()) {

@@ -62,7 +62,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
         }
 
         // Markdown images: ![alt](target)
-        for caps in md_img_re.captures_iter(line).flatten() {
+        for caps in md_img_re.captures_iter(line).map_while(|m| m.ok()) {
             let alt = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             let target = caps.get(2).map(|m| m.as_str()).unwrap_or("");
             if alt.trim().is_empty() {
@@ -87,7 +87,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
         }
 
         // Markdown links: [text](target)
-        for caps in md_link_re.captures_iter(line).flatten() {
+        for caps in md_link_re.captures_iter(line).map_while(|m| m.ok()) {
             let target = caps.get(2).map(|m| m.as_str()).unwrap_or("");
             check_local_target(
                 repo,
@@ -102,7 +102,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
         }
 
         // HTML <img> tags
-        for mat in html_img_re.find_iter(line).flatten() {
+        for mat in html_img_re.find_iter(line).map_while(|m| m.ok()) {
             let tag = mat.as_str();
             let alt = alt_attr_re
                 .captures(tag)
@@ -142,7 +142,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
         }
 
         // HTML <source srcset="..."> tags
-        for mat in html_source_re.find_iter(line).flatten() {
+        for mat in html_source_re.find_iter(line).map_while(|m| m.ok()) {
             let tag = mat.as_str();
             if let Ok(Some(caps)) = srcset_attr_re.captures(tag) {
                 let raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
@@ -169,7 +169,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
         }
 
         // HTML <a href="..."> tags
-        for mat in html_a_re.find_iter(line).flatten() {
+        for mat in html_a_re.find_iter(line).map_while(|m| m.ok()) {
             let tag = mat.as_str();
             if let Ok(Some(caps)) = href_attr_re.captures(tag) {
                 let target = caps.get(1).map(|m| m.as_str()).unwrap_or("");
@@ -190,7 +190,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
     }
 
     // Multi-line <picture> check for missing dark-mode source
-    for caps in html_picture_re.captures_iter(&text).flatten() {
+    for caps in html_picture_re.captures_iter(&text).map_while(|m| m.ok()) {
         let full = caps.get(0).unwrap();
         let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         if !dark_media_re.is_match(inner).unwrap_or(false) {
@@ -402,7 +402,7 @@ pub fn theme_html(html: &str, theme: &str) -> String {
     let step1 = replace_all_fancy(&picture_re, html, |caps| {
         let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         let mut chosen: Option<String> = None;
-        for tag in source_re.find_iter(inner).flatten() {
+        for tag in source_re.find_iter(inner).map_while(|m| m.ok()) {
             let t = tag.as_str();
             let media = media_re
                 .captures(t)
@@ -508,7 +508,7 @@ pub fn localize(
 
     let mut out = String::with_capacity(html.len());
     let mut last = 0usize;
-    for caps in attr_re.captures_iter(html).flatten() {
+    for caps in attr_re.captures_iter(html).map_while(|m| m.ok()) {
         let full = caps.get(0).unwrap();
         let key = caps.get(1).unwrap().as_str();
         let value = caps.get(2).unwrap().as_str();
@@ -561,7 +561,7 @@ pub fn layout_warnings(html: &str, sizes: &BTreeMap<String, usize>) -> Vec<Strin
     let dark_re = Regex::new(r"prefers-color-scheme:\s*dark").expect("valid regex");
 
     let mut warnings = Vec::new();
-    for mat in img_re.find_iter(html).flatten() {
+    for mat in img_re.find_iter(html).map_while(|m| m.ok()) {
         let tag = mat.as_str();
         let alt = alt_re
             .captures(tag)
@@ -580,7 +580,7 @@ pub fn layout_warnings(html: &str, sizes: &BTreeMap<String, usize>) -> Vec<Strin
             warnings.push(format!("no alt text: {label}"));
         }
     }
-    for caps in picture_re.captures_iter(html).flatten() {
+    for caps in picture_re.captures_iter(html).map_while(|m| m.ok()) {
         let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         if !dark_re.is_match(inner).unwrap_or(false) {
             warnings.push("picture with no dark source".to_string());
@@ -630,7 +630,7 @@ fn render_version(
     let missing_re = Regex::new(r#"data-missing="([^"]*)""#).expect("valid regex");
     let combined = format!("{light}{dark}");
     let mut missing: BTreeSet<String> = BTreeSet::new();
-    for caps in missing_re.captures_iter(&combined).flatten() {
+    for caps in missing_re.captures_iter(&combined).map_while(|m| m.ok()) {
         if let Some(m) = caps.get(1) {
             missing.insert(m.as_str().to_string());
         }
@@ -747,7 +747,7 @@ where
 {
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
-    for caps in re.captures_iter(text).flatten() {
+    for caps in re.captures_iter(text).map_while(|m| m.ok()) {
         let m = caps.get(0).unwrap();
         out.push_str(&text[last..m.start()]);
         out.push_str(&replacer(&caps));
