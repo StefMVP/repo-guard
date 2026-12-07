@@ -657,7 +657,7 @@ pub fn configuration(repo: &Path) -> Result<Vec<Value>> {
                 if is_doc && !doc_kinds.contains(kind) {
                     continue;
                 }
-                for caps in re.captures_iter(line).flatten() {
+                for caps in re.captures_iter(line).map_while(|m| m.ok()) {
                     let mut val = if matches!(*kind, "command" | "constant") {
                         caps.get(1).map(|m| m.as_str()).unwrap_or("").to_string()
                     } else if *kind == "number" && caps.get(2).is_some() {

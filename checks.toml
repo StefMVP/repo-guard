@@ -9,3 +9,8 @@ run = "cargo clippy --all-targets -- -D warnings"
 
 [check.rust-test]
 run = "cargo test"
+
+# fancy_regex iterators return the same error forever after a failed search, so
+# `.flatten()` on them loops without end. Stop at the error: `.map_while(|m| m.ok())`.
+[check.no-flatten-regex-iter]
+run = "! grep -rnE '_iter\\([^)]*\\)\\s*\\.flatten\\(\\)' src || { echo 'fancy_regex find_iter/captures_iter: use .map_while(|m| m.ok()), not .flatten() (a failed search repeats forever)'; exit 1; }"
