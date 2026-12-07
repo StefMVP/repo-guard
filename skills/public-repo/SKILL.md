@@ -57,7 +57,7 @@ repo-guard clean-history --repo CHECKOUT --destination CHECKOUT/.worktrees/publi
 repo-guard prepare-public --repo CHECKOUT/.worktrees/public-source --local-only --target OWNER/NEW_REPO
 ```
 
-Keep the original private. A later source change needs a new clean copy. A
+`clean-history` works both when `origin` points to a private GitHub repository and on local-only repositories with no remote yet. Keep the original private. A later source change needs a new clean copy. A
 force push can keep old PR refs and cached commits. Before you write
 attribution, check [file origin](references/release-review.md#file-origin-and-license).
 
@@ -85,12 +85,10 @@ For an approved publication, name the exact target and get the user's release
 approval before running:
 
 ```sh
-repo-guard publish --repo CHECKOUT --confirm OWNER/REPO
+repo-guard publish --repo CHECKOUT/.worktrees/public-source --confirm OWNER/REPO --promote
 ```
 
-Then make the clean checkout the working checkout. Keep the old private copy,
-move the clean checkout to the intended path, and register the new path with
-tools that track checkouts.
+`--promote` archives the previous checkout under `../_archive/<repo>-private-history`, moves the clean checkout to the original path, copies binary/exception approvals, re-enables `candidate` hooks, updates `.land` if present, and refreshes the audit cache. Omit `--promote` if publishing in place.
 
 ## Continuing checks
 

@@ -927,6 +927,14 @@ const FIXES: &[(&str, &str)] = &[
         "readme-missing-dark-source: add a <source media=\"(prefers-color-scheme: dark)\" srcset=\"...\"> inside <picture>.",
     ),
     (
+        "github-description-em-dash",
+        "github-description-em-dash: replace em-dash or spaced en-dash in the GitHub About description with plain punctuation.",
+    ),
+    (
+        "github-description-length",
+        "github-description-length: tighten the GitHub About description to one plain sentence (<= 100 chars).",
+    ),
+    (
         "credential",
         "Credential: remove it. For a fake test value, run repo-guard check --json, then repo-guard approve-finding --fingerprint HASH --note REASON.",
     ),
