@@ -357,3 +357,339 @@ fn gh_wrapper_blocks_public_creation_and_private_leaks() {
     assert_eq!(ok_pr.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&ok_pr.stdout).contains("GH_OK:pr create"));
 }
+
+#[test]
+fn clean_history_works_without_origin_remote() {
+    let env = Env::new();
+    let repo = env.make_repo("local-only-app");
+    env.commit_file(&repo, ".gitignore", b".worktrees/\n");
+    env.commit_file(&repo, "README.md", b"# Fresh App\n");
+    env.commit_file(&repo, "LICENSE", b"MIT\n");
+
+    let fake_bin = env._tmp.path().join("fake-bin-clean");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_gh = fake_bin.join("gh");
+    fs::write(
+        &fake_gh,
+        "#!/bin/sh\nif [ \"$1\" = \"api\" ] && [ \"$2\" = \"user\" ]; then\n  printf '{\"login\":\"example-owner\",\"id\":42}\\n'\n  exit 0\nfi\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let dest = repo.join(".worktrees/public-source");
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new(&env.bin)
+        .args([
+            "clean-history",
+            "--repo",
+            &repo.to_string_lossy(),
+            "--destination",
+            &dest.to_string_lossy(),
+            "--confirm",
+            "example-owner/fresh-app",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "clean-history without origin failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dest.join(".git").is_dir());
+
+    let log = Command::new("git")
+        .current_dir(&dest)
+        .args(["log", "--format=%ae"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&log.stdout).trim(),
+        "42+example-owner@users.noreply.github.com"
+    );
+    let target = Command::new("git")
+        .current_dir(&dest)
+        .args(["config", "--get", "repoGuard.publicRepository"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&target.stdout).trim(),
+        "example-owner/fresh-app"
+    );
+}
+
+#[test]
+fn prepare_public_checks_github_description_and_publish_promote_swaps_checkout() {
+    let env = Env::new();
+    let repo = env.make_repo("demo-promote");
+    env.commit_file(&repo, ".gitignore", b".worktrees/\n");
+    env.commit_file(&repo, "README.md", b"# Demo\n\nFast local CLI.\n");
+    env.commit_file(&repo, "LICENSE", b"MIT\n");
+    env.commit_file(&repo, "docs/icon.png", b"\x89PNG\r\n\x1a\nfake-icon");
+
+    let bare = env._tmp.path().join("demo-origin.git");
+    fs::create_dir_all(&bare).unwrap();
+    env.git(&bare, &["init", "-q", "--bare", "--initial-branch=main"]);
+
+    let state_file = env._tmp.path().join("gh-state.json");
+    let bad_desc = "Fast local CLI \u{2014} with an em-dash and way too many extra words so this GitHub About description clearly exceeds one hundred characters.";
+    fs::write(
+        &state_file,
+        serde_json::to_string(&serde_json::json!({
+            "private": true,
+            "description": bad_desc,
+            "scanning": "disabled"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let fake_bin = env._tmp.path().join("fake-bin-pub");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_gh = fake_bin.join("gh");
+    fs::write(
+        &fake_gh,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys, pathlib
+state_path = pathlib.Path({state:?})
+st = json.loads(state_path.read_text())
+args = sys.argv[1:]
+if args[:2] == ["api", "user"]:
+    print(json.dumps({{"login": "example-owner", "id": 42}}))
+    sys.exit(0)
+if "--method" in args and "PATCH" in args:
+    if "visibility=public" in args:
+        st["private"] = False
+    if "--input" in args:
+        body = json.loads(sys.stdin.read())
+        if "security_and_analysis" in body:
+            st["scanning"] = "enabled"
+    state_path.write_text(json.dumps(st))
+    print(json.dumps({{"ok": True}}))
+    sys.exit(0)
+ep = next((a for a in args if a.startswith("repos/")), "")
+if ep.endswith("/actions/permissions"):
+    print(json.dumps({{"enabled": False}}))
+elif ep == "repos/example-owner/demo":
+    print(json.dumps({{
+        "full_name": "example-owner/demo",
+        "private": st["private"],
+        "default_branch": "main",
+        "description": st["description"],
+        "homepage": None,
+        "topics": ["cli"],
+        "security_and_analysis": {{
+            "secret_scanning": {{"status": st["scanning"]}},
+            "secret_scanning_push_protection": {{"status": st["scanning"]}}
+        }}
+    }}))
+else:
+    print("[]")
+"#,
+            state = state_file.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let clean_dest = repo.join(".worktrees/public-source");
+
+    // 1. Export clean history without remote
+    let ch = Command::new(&env.bin)
+        .args([
+            "clean-history",
+            "--repo",
+            &repo.to_string_lossy(),
+            "--destination",
+            &clean_dest.to_string_lossy(),
+            "--confirm",
+            "example-owner/demo",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(ch.status.code(), Some(0), "clean-history stderr={}", String::from_utf8_lossy(&ch.stderr));
+
+    let fake_git = fake_bin.join("git");
+    fs::write(
+        &fake_git,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"fetch\" ]; then\n  exec /usr/bin/git fetch {bare:?} \"+refs/heads/*:refs/remotes/origin/*\"\nfi\nexec /usr/bin/git \"$@\"\n",
+            bare = bare.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_git, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Push clean copy to local bare repo, then point origin at GitHub URL
+    env.git(&clean_dest, &["-c", "core.hooksPath=/dev/null", "push", "-q", &bare.to_string_lossy(), "main:refs/heads/main"]);
+    env.git(&clean_dest, &["remote", "add", "origin", "https://github.com/example-owner/demo.git"]);
+    env.git(&clean_dest, &["fetch", "-q", &bare.to_string_lossy(), "+refs/heads/*:refs/remotes/origin/*"]);
+
+    // Approve binary asset in clean checkout
+    let ab = Command::new(&env.bin)
+        .args([
+            "approve-binary",
+            "--repo",
+            &clean_dest.to_string_lossy(),
+            "docs/icon.png",
+            "--note",
+            "Sample icon",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .output()
+        .unwrap();
+    assert_eq!(ab.status.code(), Some(0));
+
+    // 2. Prove failure on GitHub description with em-dash and > 100 chars
+    let bad_prep = Command::new(&env.bin)
+        .args([
+            "prepare-public",
+            "--repo",
+            &clean_dest.to_string_lossy(),
+            "--json",
+            "--strict-public",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        bad_prep.status.code(),
+        Some(1),
+        "expected description findings; stdout={} stderr={}",
+        String::from_utf8_lossy(&bad_prep.stdout),
+        String::from_utf8_lossy(&bad_prep.stderr)
+    );
+    let bad_json: Value = serde_json::from_slice(&bad_prep.stdout).unwrap();
+    let bad_rules: Vec<&str> = bad_json["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["rule"].as_str().unwrap())
+        .collect();
+    assert!(bad_rules.contains(&"github-description-em-dash"), "missing em-dash rule: {bad_rules:?}");
+    assert!(bad_rules.contains(&"github-description-length"), "missing length rule: {bad_rules:?}");
+
+    // 3. Fix GitHub description -> prepare-public passes cleanly
+    fs::write(
+        &state_file,
+        serde_json::to_string(&serde_json::json!({
+            "private": true,
+            "description": "Fast local CLI for Markdown vaults",
+            "scanning": "disabled"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let ok_prep = Command::new(&env.bin)
+        .args([
+            "prepare-public",
+            "--repo",
+            &clean_dest.to_string_lossy(),
+            "--json",
+            "--strict-public",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        ok_prep.status.code(),
+        Some(0),
+        "expected clean prepare-public: stdout={} stderr={}",
+        String::from_utf8_lossy(&ok_prep.stdout),
+        String::from_utf8_lossy(&ok_prep.stderr)
+    );
+
+    // 4. Record ready review and publish --promote
+    let review_html = env._tmp.path().join("review.html");
+    fs::write(
+        &review_html,
+        "<!doctype html><html><body><h1>Review</h1><p>Checked code, README, media, and metadata. Ready for release.</p></body></html>",
+    )
+    .unwrap();
+    let rev = Command::new(&env.bin)
+        .args([
+            "review",
+            "--repo",
+            &clean_dest.to_string_lossy(),
+            "--decision",
+            "ready",
+            "--report",
+            &review_html.to_string_lossy(),
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(rev.status.code(), Some(0), "review stderr={}", String::from_utf8_lossy(&rev.stderr));
+
+    let pub_out = Command::new(&env.bin)
+        .args([
+            "publish",
+            "--repo",
+            &clean_dest.to_string_lossy(),
+            "--confirm",
+            "example-owner/demo",
+            "--promote",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        pub_out.status.code(),
+        Some(0),
+        "publish --promote failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&pub_out.stdout),
+        String::from_utf8_lossy(&pub_out.stderr)
+    );
+    let pub_stdout = String::from_utf8_lossy(&pub_out.stdout);
+    assert!(pub_stdout.contains("Public: https://github.com/example-owner/demo"));
+    assert!(pub_stdout.contains("Promoted:"));
+
+    // Verify original repo was archived and clean checkout now sits at repo path
+    let archive_path = env._tmp.path().join("_archive/demo-promote-private-history");
+    assert!(archive_path.join(".git").is_dir(), "archive checkout missing");
+    assert!(repo.join(".git").is_dir(), "promoted checkout missing");
+    let promoted_log = Command::new("git")
+        .current_dir(&repo)
+        .args(["log", "--format=%ae"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&promoted_log.stdout).trim(),
+        "42+example-owner@users.noreply.github.com"
+    );
+    // Verify promoted checkout status reflects clean audit (0 findings, binary approval migrated)
+    let st_out = Command::new(&env.bin)
+        .args(["status", "--repo", &repo.to_string_lossy()])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .output()
+        .unwrap();
+    assert_eq!(st_out.status.code(), Some(0));
+    let st_json: Value = serde_json::from_slice(&st_out.stdout).unwrap();
+    assert_eq!(st_json["audit"]["findings"].as_array().unwrap().len(), 0);
+}

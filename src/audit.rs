@@ -12,8 +12,10 @@ use crate::report;
 use crate::scanner::scanner;
 use crate::types::{
     ApprovalKind, AuditScope, Finding, GuardError, HistoryStatus, HookEvent, Profile, Result,
-    ReviewDecision, ScanMode,
+    ReviewDecision, ScanMode, Severity,
 };
+
+const MAX_GITHUB_DESCRIPTION_CHARS: usize = 100;
 use fancy_regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -141,17 +143,30 @@ pub fn init_repo(repo: &Path, target: &str) -> Result<Value> {
 
 pub fn clean_history(repo: &Path, destination: &Path, confirm: &str) -> Result<Value> {
     require_clean(repo)?;
-    let name = github_name(repo)?;
-    if !confirm.eq_ignore_ascii_case(&name) {
-        return Err(GuardError::new(
-            "Confirm the source OWNER/REPO for the requested history removal.",
-        ));
-    }
-    if gh_json(repo, &format!("repos/{name}"), false)?["private"].as_bool() != Some(true) {
-        return Err(GuardError::new(
-            "This first-release command requires a private source repository.",
-        ));
-    }
+    let target_re = Regex::new(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").expect("valid regex");
+    let name = match github_name(repo) {
+        Ok(origin_name) => {
+            if !confirm.eq_ignore_ascii_case(&origin_name) {
+                return Err(GuardError::new(
+                    "Confirm the source OWNER/REPO for the requested history removal.",
+                ));
+            }
+            if gh_json(repo, &format!("repos/{origin_name}"), false)?["private"].as_bool() != Some(true) {
+                return Err(GuardError::new(
+                    "This first-release command requires a private source repository.",
+                ));
+            }
+            origin_name
+        }
+        Err(_) => {
+            if !target_re.is_match(confirm).unwrap_or(false) {
+                return Err(GuardError::new(
+                    "Confirm the target OWNER/REPO for the requested history removal.",
+                ));
+            }
+            confirm.to_string()
+        }
+    };
     let abs_dest = if destination.is_absolute() {
         destination.to_path_buf()
     } else {
@@ -312,6 +327,10 @@ pub fn clean_history(repo: &Path, destination: &Path, confirm: &str) -> Result<V
     .stdout;
     let commit = String::from_utf8_lossy(&commit_out).trim().to_string();
     git(&resolved_dest, &["update-ref", "refs/heads/main", &commit])?;
+    git(
+        &resolved_dest,
+        &["config", "--local", "repoGuard.publicRepository", &name],
+    )?;
     enable(&resolved_dest, Profile::Candidate, false)?;
 
     let source_head = String::from_utf8_lossy(&git(repo, &["rev-parse", "HEAD"])?)
@@ -1025,6 +1044,37 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
         output.push(Finding::new("secret-scanning-off", "GitHub settings", 0, ""));
     }
 
+    if let Some(desc) = surface["repository"]["description"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if desc.contains('\u{2014}') || desc.contains(" \u{2013} ") {
+            output.push(
+                Finding::new("github-description-em-dash", "GitHub description", 0, "").with_details(
+                    Severity::Error,
+                    "GitHub description contains an em-dash or spaced en-dash.",
+                    Some("Replace the dash with a comma, colon, or short plain sentence.".to_string()),
+                ),
+            );
+        }
+        let char_count = desc.chars().count();
+        if char_count > MAX_GITHUB_DESCRIPTION_CHARS {
+            output.push(
+                Finding::new("github-description-length", "GitHub description", 0, "").with_details(
+                    Severity::Error,
+                    format!(
+                        "GitHub description is {char_count} chars (max {MAX_GITHUB_DESCRIPTION_CHARS})."
+                    ),
+                    Some(
+                        "Shorten the GitHub About description to one plain sentence (<= 100 chars)."
+                            .to_string(),
+                    ),
+                ),
+            );
+        }
+    }
+
     let files_raw = git(repo, &["ls-tree", "-r", "--name-only", "HEAD"])?;
     let files: Vec<String> = String::from_utf8_lossy(&files_raw)
         .lines()
@@ -1218,10 +1268,15 @@ pub fn approve_finding(repo: &Path, fingerprint: &str, note: &str) -> Result<App
     Ok(ApprovalKind::ScannerException)
 }
 
-pub fn publish(repo: &Path, confirm: Option<&str>) -> Result<()> {
+pub fn publish(repo: &Path, confirm: Option<&str>, promote: bool, archive: Option<&Path>) -> Result<()> {
     let confirm = confirm.filter(|s| !s.is_empty()).ok_or_else(|| {
         GuardError::new("Use --confirm OWNER/REPO only when the user requests this public release.")
     })?;
+    let promote_plan = if promote {
+        Some(resolve_promote_plan(repo, archive)?)
+    } else {
+        None
+    };
     let state = state_dir(repo)?;
     let recorded: Value = load_json(&state.join("review.json"))?.unwrap_or_else(|| json!({}));
     if recorded["decision"].as_str() != Some("ready") {
@@ -1348,6 +1403,123 @@ pub fn publish(repo: &Path, confirm: Option<&str>) -> Result<()> {
     }
     enable(repo, Profile::Candidate, false)?;
     println!("Public: https://github.com/{confirm} (secret scanning and push protection on)");
+    if let Some((orig_repo, archive_dest)) = promote_plan {
+        promote_checkout(repo, &orig_repo, &archive_dest)?;
+    }
+    Ok(())
+}
+
+fn resolve_promote_plan(repo: &Path, archive: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
+    let canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let worktrees_dir = canon.parent().ok_or_else(|| {
+        GuardError::new("--promote requires a clean checkout inside <repo>/.worktrees/<name>.")
+    })?;
+    if worktrees_dir.file_name().and_then(|n| n.to_str()) != Some(".worktrees") {
+        return Err(GuardError::new(
+            "--promote requires a clean checkout inside <repo>/.worktrees/<name>.",
+        ));
+    }
+    let orig_repo = worktrees_dir.parent().ok_or_else(|| {
+        GuardError::new("Cannot resolve original repository above .worktrees.")
+    })?;
+    if !orig_repo.is_dir() {
+        return Err(GuardError::new("Original repository above .worktrees does not exist."));
+    }
+    let orig_name = orig_repo
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| GuardError::new("Cannot determine original repository directory name."))?;
+    let archive_dest = match archive {
+        Some(path) if path.is_absolute() => path.to_path_buf(),
+        Some(path) => env::current_dir()?.join(path),
+        None => orig_repo
+            .parent()
+            .ok_or_else(|| GuardError::new("Cannot determine parent directory for archive."))?
+            .join("_archive")
+            .join(format!("{orig_name}-private-history")),
+    };
+    if archive_dest.exists() || archive_dest.symlink_metadata().is_ok() {
+        return Err(GuardError::new(format!(
+            "Archive destination already exists: {}",
+            archive_dest.display()
+        )));
+    }
+    Ok((orig_repo.to_path_buf(), archive_dest))
+}
+
+fn promote_checkout(repo: &Path, orig_repo: &Path, archive_dest: &Path) -> Result<()> {
+    let canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let old_state = state_dir(&canon)?;
+    let orig_parent = orig_repo
+        .parent()
+        .ok_or_else(|| GuardError::new("Cannot determine parent directory for promotion."))?;
+    let orig_name = orig_repo
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("repo");
+    let staging = orig_parent.join(format!(".{orig_name}-promote-{}", std::process::id()));
+    if staging.exists() {
+        return Err(GuardError::new(format!(
+            "Temporary staging path already exists: {}",
+            staging.display()
+        )));
+    }
+    if let Some(archive_parent) = archive_dest.parent() {
+        fs::create_dir_all(archive_parent)?;
+    }
+
+    fs::rename(&canon, &staging)?;
+    if let Err(err) = fs::rename(orig_repo, archive_dest) {
+        let _ = fs::rename(&staging, &canon);
+        return Err(GuardError::new(format!(
+            "Failed to archive previous checkout: {err}"
+        )));
+    }
+    if let Err(err) = fs::rename(&staging, orig_repo) {
+        let _ = fs::rename(archive_dest, orig_repo);
+        let _ = fs::rename(&staging, &canon);
+        return Err(GuardError::new(format!(
+            "Failed to move promoted checkout into place: {err}"
+        )));
+    }
+
+    let new_state = state_dir(orig_repo)?;
+    for file in [
+        "binary-reviews.json",
+        "scanner-exceptions.json",
+        "author-approvals.json",
+        "clean-source.json",
+    ] {
+        let src = old_state.join(file);
+        if src.is_file() {
+            let dst = new_state.join(file);
+            fs::copy(&src, &dst)?;
+            let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o600));
+        }
+    }
+
+    enable(orig_repo, Profile::Candidate, false)?;
+    if orig_repo.join(".land").is_dir() {
+        let _ = run(
+            &[
+                "land".to_string(),
+                "init".to_string(),
+                "--repo".to_string(),
+                orig_repo.to_string_lossy().to_string(),
+                "--no-gate-init".to_string(),
+            ],
+            Some(orig_repo),
+            None,
+            &[0],
+            None,
+        );
+    }
+    let _ = prepare(orig_repo, false, None)?;
+    println!(
+        "Promoted: {} (archived previous checkout at {})",
+        orig_repo.display(),
+        archive_dest.display()
+    );
     Ok(())
 }
 

@@ -122,6 +122,10 @@ pub enum Commands {
         repo: Option<PathBuf>,
         #[arg(long)]
         confirm: Option<String>,
+        #[arg(long)]
+        promote: bool,
+        #[arg(long)]
+        archive: Option<PathBuf>,
     },
     CleanHistory {
         #[arg(long)]
@@ -390,9 +394,14 @@ fn dispatch(command: Commands) -> Result<i32> {
             );
             Ok(0)
         }
-        Commands::Publish { repo, confirm } => {
+        Commands::Publish {
+            repo,
+            confirm,
+            promote,
+            archive,
+        } => {
             let root = resolve_repo(repo)?;
-            audit::publish(&root, confirm.as_deref())?;
+            audit::publish(&root, confirm.as_deref(), promote, archive.as_deref())?;
             Ok(0)
         }
         Commands::CleanHistory {
