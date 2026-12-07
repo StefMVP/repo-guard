@@ -49,6 +49,10 @@ pub struct Policy {
     pub public_authors: Vec<PublicAuthor>,
     #[serde(default)]
     pub public_repository: Option<String>,
+    /// The repository's current GitHub name when it differs from the planned name.
+    /// Its own URLs are not private links.
+    #[serde(skip)]
+    pub current_repository: Option<String>,
 }
 
 pub fn load_policy() -> Result<Policy> {
@@ -73,10 +77,12 @@ pub fn scoped_policy(repo: Option<&Path>, target: Option<&str>) -> Result<Policy
         // be staged under a temporary name and renamed to its planned name later.
         let raw = git_allowed(r, &["config", "--get", "repoGuard.publicRepository"], &[0, 1])?;
         let planned = String::from_utf8_lossy(&raw).trim().to_string();
-        if !planned.is_empty() {
+        let current = github_name(r).ok();
+        if planned.is_empty() {
+            cfg.public_repository = current;
+        } else {
             cfg.public_repository = Some(planned);
-        } else if let Ok(name) = github_name(r) {
-            cfg.public_repository = Some(name);
+            cfg.current_repository = current;
         }
     }
     if let Some(repo_key) = cfg.public_repository.clone() {
@@ -112,7 +118,8 @@ fn regex_escape(s: &str) -> String {
 
 pub struct PrivacyScanner {
     rules: Vec<(&'static str, Regex)>,
-    public_repo: Option<String>,
+    /// `github.com/owner/name` forms of the planned and current repository names.
+    own_repos: Vec<String>,
 }
 
 impl PrivacyScanner {
@@ -193,12 +200,13 @@ impl PrivacyScanner {
             Regex::new(WORKTREE_PATH_PATTERN).expect("valid worktree regex"),
         ));
 
-        let public_repo = config
-            .public_repository
-            .as_ref()
+        let own_repos = [&config.public_repository, &config.current_repository]
+            .into_iter()
+            .flatten()
             .filter(|s| !s.is_empty())
-            .map(|r| format!("github.com/{}", r.to_lowercase()));
-        Ok(Self { rules, public_repo })
+            .map(|r| format!("github.com/{}", r.to_lowercase()))
+            .collect();
+        Ok(Self { rules, own_repos })
     }
 
     pub fn scan(&self, text: &str, path: &str) -> Vec<Finding> {
@@ -218,15 +226,13 @@ impl PrivacyScanner {
                         }
                         break;
                     };
-                    if *name == "private-repo-url"
-                        && let Some(ref pub_repo) = self.public_repo
-                    {
+                    if *name == "private-repo-url" {
                         let normalized = mat
                             .as_str()
                             .replace("github.com:", "github.com/")
                             .to_lowercase();
                         let stripped = normalized.strip_suffix(".git").unwrap_or(&normalized);
-                        if stripped == pub_repo {
+                        if self.own_repos.iter().any(|own| own == stripped) {
                             continue;
                         }
                     }

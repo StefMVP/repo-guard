@@ -725,7 +725,12 @@ fn planned_public_name_wins_over_a_temporary_origin() {
     let repo = env.make_repo("staged");
     env.git(&repo, &["remote", "add", "origin", "https://github.com/example-owner/demo-next.git"]);
     env.git(&repo, &["config", "repoGuard.publicRepository", "example-owner/demo"]);
-    fs::write(repo.join("README.md"), "git clone https://github.com/example-owner/demo.git\n").unwrap();
+    // Both the planned URL and the current (temporary) URL are the repository itself.
+    fs::write(
+        repo.join("README.md"),
+        "git clone https://github.com/example-owner/demo.git\nnow at https://github.com/example-owner/demo-next\n",
+    )
+    .unwrap();
     env.git(&repo, &["add", "README.md"]);
     let out = Command::new(&env.bin)
         .args(["check", "--repo", &repo.to_string_lossy(), "--mode", "tracked"])
