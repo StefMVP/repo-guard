@@ -58,7 +58,9 @@ repo-guard prepare-public --repo CHECKOUT/.worktrees/public-source --local-only 
 ```
 
 `clean-history` works both when `origin` points to a private GitHub repository and on local-only repositories with no remote yet. Keep the original private. A later source change needs a new clean copy. A
-force push can keep old PR refs and cached commits. Before you write
+force push can keep old PR refs and cached commits. It also keeps PRs, issues and
+Actions run logs: when the full audit finds them in `GitHub metadata` or `Actions run`,
+publish the clean copy as a new repository instead of the old one. Before you write
 attribution, check [file origin](references/release-review.md#file-origin-and-license).
 
 To extract part of a repository, use an ignored worktree: remove files outside
