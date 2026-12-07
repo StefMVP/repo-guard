@@ -34,8 +34,6 @@ repo-guard enable --global                   # hooks in every repository (privat
 
 Then commit as usual. A commit with a finding stops:
 
-<img src="docs/readme/demo.webp" width="100%" alt="A commit stops on a token, a private name and a home path; after the fix the commit passes">
-
 To check a repository that is public, or that you will publish, turn on the full check in that clone:
 
 ```sh
@@ -191,7 +189,6 @@ The [public-repo skill](skills/public-repo/SKILL.md) gives an agent these steps 
 ./bin/repo-guard install   # the tests use the real pinned scanner
 cargo clippy --all-targets -- -D warnings
 cargo test
-uv run scripts/readme_media.py   # make docs/readme/ from a sample repository
 ```
 
 ## License
