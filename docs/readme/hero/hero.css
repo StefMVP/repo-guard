@@ -38,7 +38,7 @@ html, body { width: 1280px; height: 560px; overflow: hidden; }
 body {
   position: relative;
   font-family: var(--sans);
-  font-feature-settings: "cv11", "ss01", "tnum";
+  font-feature-settings: "cv11", "ss01";
   color: var(--ink);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
@@ -68,3 +68,6 @@ pre.mono { white-space: pre; }
 .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); } .acc { color: var(--accent); } .dim { color: var(--ink-3); }
 .bar { height: 6px; border-radius: 3px; background: color-mix(in oklab, var(--ink) 8%, transparent); overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+
+/* Tabular figures only where numbers line up; on body text they widen hyphens. */
+.num, .pct, td, .tnum { font-variant-numeric: tabular-nums; }
