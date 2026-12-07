@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>repo-guard checks</title>
+<link rel="stylesheet" href="../hero/hero.css">
+<style>
+  :root { --accent: #b42318; }
+  @media (prefers-color-scheme: dark) { :root { --accent: #f0705f; } }
+  html, body { width: 1260px; height: 330px; }
+  .end { position: absolute; top: 153px; font-size: 16px; color: var(--ink-3); display: flex; align-items: center; gap: 10px; }
+  .end i { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--ink-3); }
+  .end.pub { color: var(--accent); font-weight: 650; }
+  .end.pub i { border-color: var(--accent); background: var(--accent); }
+  svg { position: absolute; left: 0; top: 0; width: 1260px; height: 330px; }
+  .ln { fill: none; stroke: var(--ink-3); stroke-width: 1.5; opacity: 0.6; }
+  .ln.acc { stroke: var(--accent); stroke-width: 2.5; opacity: 1; }
+  .card { padding: 18px 20px; }
+  .card h2 { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+  .card .when { margin-top: 4px; font-size: 15px; color: var(--ink-3); }
+  .rows { margin-top: 14px; display: grid; gap: 9px; }
+  .row { display: grid; grid-template-columns: 124px 1fr; font-size: 15px; color: var(--ink-2); }
+  .row .mono { font-size: 14.5px; color: var(--ink); }
+  .hooks { left: 160px; top: 64px; width: 320px; }
+  .gh { left: 524px; top: 86px; width: 262px; }
+  .pub-card { left: 830px; top: 40px; width: 300px; box-shadow: 0 0 0 2px var(--accent), 0 24px 48px -16px color-mix(in oklab, var(--accent) 40%, transparent); }
+  .pub-card h2 { color: var(--accent); }
+  .steps { margin-top: 14px; display: grid; gap: 9px; }
+  .step { display: flex; align-items: baseline; gap: 10px; font-size: 15px; color: var(--ink-2); }
+  .step .mono { font-size: 14.5px; color: var(--ink); min-width: 136px; }
+  .gate { margin: 16px -20px -18px; padding: 12px 20px; border-top: 1px solid var(--rule); font-size: 15px; color: var(--ink); background: color-mix(in oklab, var(--accent) 6%, transparent); }
+</style>
+</head>
+<body>
+  <svg viewBox="0 0 1260 330" aria-hidden="true">
+    <path class="ln" d="M136 165 H160"/>
+    <path class="ln" d="M480 165 H524"/>
+    <path class="ln" d="M786 165 H830"/>
+    <path class="ln acc" d="M1130 165 H1158"/>
+    <path d="M1152 159 L1160 165 L1152 171" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+
+  <div class="end" style="left:20px"><i></i>your clone</div>
+
+  <div class="card hooks">
+    <h2>Git hooks</h2>
+    <div class="when">every commit and push</div>
+    <div class="rows">
+      <div class="row"><span class="mono">pre-commit</span><span>staged files</span></div>
+      <div class="row"><span class="mono">commit-msg</span><span>commit message</span></div>
+      <div class="row"><span class="mono">pre-push</span><span>each pushed commit</span></div>
+    </div>
+  </div>
+
+  <div class="card gh">
+    <h2>gh wrapper</h2>
+    <div class="when">before gh posts</div>
+    <div class="rows">
+      <div class="row" style="grid-template-columns:1fr"><span>pull requests, issues, releases, repositories and gists</span></div>
+    </div>
+  </div>
+
+  <div class="card pub-card">
+    <h2>Public release</h2>
+    <div class="when">all history and GitHub content</div>
+    <div class="steps">
+      <div class="step"><span class="mono">prepare-public</span><span>audit</span></div>
+      <div class="step"><span class="mono">review</span><span>your decision</span></div>
+      <div class="step"><span class="mono">publish</span><span>audit again</span></div>
+    </div>
+    <div class="gate">Public only after a ready review.</div>
+  </div>
+
+  <div class="end pub" style="left:1166px"><i></i>public</div>
+</body>
+</html>

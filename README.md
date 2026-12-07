@@ -1,22 +1,11 @@
-<p align="center">
-  <img src="docs/readme/banner.png" alt="repo-guard stops a commit with a token, a private name and a home path" width="100%">
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.webp">
+  <img src="docs/readme/banner-light.webp" width="100%" alt="git commit stops on a GitHub token in settings.py line 3 and shows the rule, file and line, not the value">
+</picture>
 
-<p align="center">
-  <b>Keep credentials, private names and personal paths out of Git and GitHub.</b><br>
-  Git hooks, a <code>gh</code> wrapper and a release audit for a private repository that you make public.
-</p>
+# repo-guard
 
-<p align="center">
-  <img src="https://img.shields.io/badge/license-MIT-3fb950?style=flat-square" alt="MIT license">
-  <img src="https://img.shields.io/badge/rust-1.85%2B-dea584?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85 or newer">
-  <img src="https://img.shields.io/badge/git-2.54%2B-f05032?style=flat-square&logo=git&logoColor=white" alt="Git 2.54 or newer">
-  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-8b949e?style=flat-square" alt="Linux and macOS">
-</p>
-
-<p align="center">
-  <img src="docs/readme/demo.webp" alt="A commit stops on a token, a private name and a home path; after the fix the commit passes" width="100%">
-</p>
+Keep credentials, private names and home paths out of Git and GitHub. Git hooks, a gh wrapper and a release audit stop them.
 
 ## Why
 
@@ -24,31 +13,12 @@
 - **Your names, not only keys.** [Betterleaks](https://github.com/betterleaks/betterleaks) finds credentials. Your policy adds private names, domains, email addresses, home paths and links to your other repositories.
 - **Shows where, never what.** Each finding gives the rule, file and line. It does not print the matched value.
 - **Checks GitHub text.** The `gh` wrapper checks pull request, issue, release, repository and gist text before `gh` posts it.
-- **Exact approvals.** Approve a fake test token or a reviewed image. The approval covers only that exact content.
 - **A gated public release.** `prepare-public` audits all history and GitHub content. `publish` makes the repository public only after a ready review.
 
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/commit-dark.png"><img src="docs/readme/commit-light.png" alt="git commit stops on a GitHub token, a private name and a home path"></picture>
-      <br><b>Commit check</b><br><sub>Rule, file and line</sub>
-    </td>
-    <td align="center" width="50%">
-      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/gh-dark.png"><img src="docs/readme/gh-light.png" alt="gh pr create stops on a private name and a private domain in the body"></picture>
-      <br><b>GitHub text</b><br><sub>Checked before gh posts</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/approve-dark.png"><img src="docs/readme/approve-light.png" alt="check --json gives a fingerprint, approve-finding records it, and the commit passes"></picture>
-      <br><b>Approvals</b><br><sub>One exact fake value</sub>
-    </td>
-    <td align="center" width="50%">
-      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/audit-dark.png"><img src="docs/readme/audit-light.png" alt="prepare-public finds a missing license, then passes after the license commit"></picture>
-      <br><b>Release audit</b><br><sub>All history, one report</sub>
-    </td>
-  </tr>
-</table>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/gates-dark.webp">
+  <img src="docs/readme/gates-light.webp" width="100%" alt="Where repo-guard checks: Git hooks on each commit and push, the gh wrapper before gh posts, and a public release only after a ready review">
+</picture>
 
 ## Quick start
 
@@ -62,7 +32,11 @@ $EDITOR ~/.config/repo-guard/policy.toml     # add your private names
 repo-guard enable --global                   # hooks in every repository (private profile)
 ```
 
-Then commit as usual. To check a repository that is public, or that you will publish, turn on the full check in that clone:
+Then commit as usual. A commit with a finding stops:
+
+<img src="docs/readme/demo.webp" width="100%" alt="A commit stops on a token, a private name and a home path; after the fix the commit passes">
+
+To check a repository that is public, or that you will publish, turn on the full check in that clone:
 
 ```sh
 repo-guard enable --repo path/to/project --profile candidate
@@ -163,6 +137,15 @@ The hooks do not see pull request text, comments, release notes or gists. Put th
 
 ```sh
 export PATH="/path/to/repo-guard/shims:$PATH"
+```
+
+A finding stops the post:
+
+```text
+$ gh pr create --title "Add sync" --body "Tested on build.northwind.internal with Northwind data."
+private-name: --body:1
+private-domain: --body:1
+repo-guard: gh did not post the text. Remove the findings and run the command again.
 ```
 
 It checks the text and files of `pr`, `issue`, `release`, `repo` and `gist` create and edit commands before `gh` posts them. Text for a public target gets the full check; text for a private target gets the credential check. It does not check `gh api`. It stops `gh repo create` without `--private` or `--internal`, and `gh repo edit --visibility public`: use `repo-guard publish` instead.

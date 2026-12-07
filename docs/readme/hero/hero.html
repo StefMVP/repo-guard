@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>repo-guard hero</title>
+<link rel="stylesheet" href="hero.css">
+<style>
+  :root { --accent: #b42318; }
+  @media (prefers-color-scheme: dark) { :root { --accent: #f0705f; } }
+  body {
+    background:
+      radial-gradient(560px 380px at 78% 52%, color-mix(in oklab, var(--accent) 6%, transparent), transparent 70%),
+      var(--bg);
+  }
+  .word { font-feature-settings: "cv11"; }
+  .file { left: 600px; top: 142px; width: 580px; }
+  .file header { height: 44px; font-size: 14px; }
+  .file header .mono { color: var(--ink); font-size: 14px; }
+  .file header .end { color: var(--accent); font-weight: 650; display: flex; align-items: center; gap: 8px; }
+  .file header .end::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .code { padding: 14px 0; font-family: var(--mono); font-size: 15px; line-height: 30px; }
+  .ln { display: grid; grid-template-columns: 52px 1fr; padding-right: 20px; color: var(--ink-2); }
+  .ln i { font-style: normal; text-align: right; padding-right: 18px; color: var(--ink-3); opacity: 0.7; }
+  .ln .k { color: var(--ink); }
+  .ln .s { color: var(--ink-3); }
+  .ln.hit { background: color-mix(in oklab, var(--accent) 9%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+  .ln.hit i { color: var(--accent); opacity: 1; }
+  .mask { letter-spacing: 0.08em; color: var(--accent); }
+  .finding { display: flex; align-items: baseline; gap: 16px; padding: 16px 20px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--ink-3); }
+  .finding .mono { font-size: 15px; font-weight: 700; color: var(--accent); }
+  .finding .loc { font-family: var(--mono); font-size: 15px; color: var(--ink); }
+  .finding .fix { margin-left: auto; }
+</style>
+</head>
+<body>
+  <section class="copy">
+    <div class="word">repo-guard<span>.</span></div>
+    <h1>Stop leaks before they reach GitHub.</h1>
+    <p class="sub">Hooks and a gh wrapper stop credentials, private names and home paths.</p>
+  </section>
+
+  <div class="card file">
+    <header><span class="mono">git commit -m "Add sync"</span><span class="end">stopped</span></header>
+    <div class="code">
+      <div class="ln"><i>1</i><span><span class="k">import</span> os</span></div>
+      <div class="ln"><i>2</i><span>API = <span class="s">"https://api.example.com"</span></span></div>
+      <div class="ln hit"><i>3</i><span>TOKEN = <span class="s">"</span><span class="mask">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</span><span class="s">"</span></span></div>
+      <div class="ln"><i>4</i><span>RETRIES = 3</span></div>
+      <div class="ln"><i>5</i><span>TIMEOUT = 30</span></div>
+    </div>
+    <div class="finding">
+      <span class="mono">github-pat</span>
+      <span class="loc">settings.py:3</span>
+      <span class="fix">Credential: remove it.</span>
+    </div>
+  </div>
+</body>
+</html>
