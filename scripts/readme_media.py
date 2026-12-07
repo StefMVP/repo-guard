@@ -2,7 +2,9 @@
 # requires-python = ">=3.11"
 # dependencies = ["playwright"]
 # ///
-"""Make docs/readme/* from real repo-guard runs on a sample repository.
+"""Make docs/readme/demo.webp from real repo-guard runs on a sample repository.
+
+The banner and figures are HTML: docs/readme/hero and docs/readme/figures.
 
 Usage: uv run scripts/readme_media.py
 Needs Git 2.54+, a local Chromium (CHROMIUM, default /usr/bin/chromium) and
@@ -215,15 +217,6 @@ def main():
             tab.set_content(document)
             return tab.locator('.term').bounding_box()['height']
 
-        # The two screens of a README table row share one height.
-        for row in (('commit', 'gh'), ('approve', 'audit')):
-            tallest = max(height(page('dark', SCREENS[name], terminal_body(data[name]))) for name in row)
-            for name in row:
-                for theme in THEMES:
-                    shoot(page(theme, SCREENS[name], terminal_body(data[name]), tallest), OUT / f'{name}-{theme}.png')
-        shoot(banner_page(window_only(page('dark', SCREENS['commit'], terminal_body(data['commit'])))),
-              OUT / 'banner.png', '.banner')
-
         # Demo: type each command, then show its output. 20 frames per second.
         steps = data['demo']
         demo_height = height(page('dark', 'sync', terminal_body(steps)))
@@ -245,8 +238,8 @@ def main():
     subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-framerate', '20', '-i', str(frames / 'f%05d.png'),
                     '-vf', 'scale=1200:-2:flags=lanczos', '-c:v', 'libwebp_anim', '-quality', '82', '-loop', '0',
                     str(OUT / 'demo.webp')], check=True)
-    for item in sorted(OUT.iterdir()):
-        print(f'{item.relative_to(ROOT)} {item.stat().st_size // 1024} KB')
+    demo = OUT / 'demo.webp'
+    print(f'{demo.relative_to(ROOT)} {demo.stat().st_size // 1024} KB')
 
 
 if __name__ == '__main__':

@@ -1,0 +1,10 @@
+out_dir = ".."
+
+[[shots]]
+name = "gates"
+url = "gates.html"
+width = 1260
+height = 330
+themes = ["light", "dark"]
+formats = ["webp"]
+wait_ms = 300

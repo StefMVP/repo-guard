@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.webp">
-  <img src="docs/readme/banner-light.webp" width="100%" alt="git commit stops on a GitHub token, a private name and a home path with rule, file and line, and gh pr create does not post a body with a private domain">
+  <img src="docs/readme/banner-light.webp" width="100%" alt="git commit stops on a GitHub token in settings.py line 3 and shows the rule, file and line, not the value">
 </picture>
 
 # repo-guard
@@ -15,28 +15,10 @@ Keep credentials, private names and home paths out of Git and GitHub. Git hooks,
 - **Checks GitHub text.** The `gh` wrapper checks pull request, issue, release, repository and gist text before `gh` posts it.
 - **A gated public release.** `prepare-public` audits all history and GitHub content. `publish` makes the repository public only after a ready review.
 
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/commit-dark.png"><img src="docs/readme/commit-light.png" alt="git commit stops on a GitHub token, a private name and a home path"></picture>
-      <br><b>Commit check</b><br><sub>Rule, file and line</sub>
-    </td>
-    <td align="center" width="50%">
-      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/gh-dark.png"><img src="docs/readme/gh-light.png" alt="gh pr create stops on a private name and a private domain in the body"></picture>
-      <br><b>GitHub text</b><br><sub>Checked before gh posts</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/approve-dark.png"><img src="docs/readme/approve-light.png" alt="check --json gives a fingerprint, approve-finding records it, and the commit passes"></picture>
-      <br><b>Approvals</b><br><sub>One exact fake value</sub>
-    </td>
-    <td align="center" width="50%">
-      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/audit-dark.png"><img src="docs/readme/audit-light.png" alt="prepare-public finds a missing license, then passes after the license commit"></picture>
-      <br><b>Release audit</b><br><sub>All history, one report</sub>
-    </td>
-  </tr>
-</table>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/gates-dark.webp">
+  <img src="docs/readme/gates-light.webp" width="100%" alt="Where repo-guard checks: Git hooks on each commit and push, the gh wrapper before gh posts, and a public release only after a ready review">
+</picture>
 
 ## Quick start
 
@@ -155,6 +137,15 @@ The hooks do not see pull request text, comments, release notes or gists. Put th
 
 ```sh
 export PATH="/path/to/repo-guard/shims:$PATH"
+```
+
+A finding stops the post:
+
+```text
+$ gh pr create --title "Add sync" --body "Tested on build.northwind.internal with Northwind data."
+private-name: --body:1
+private-domain: --body:1
+repo-guard: gh did not post the text. Remove the findings and run the command again.
 ```
 
 It checks the text and files of `pr`, `issue`, `release`, `repo` and `gist` create and edit commands before `gh` posts them. Text for a public target gets the full check; text for a private target gets the credential check. It does not check `gh api`. It stops `gh repo create` without `--private` or `--internal`, and `gh repo edit --visibility public`: use `repo-guard publish` instead.
