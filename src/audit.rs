@@ -1499,6 +1499,8 @@ fn promote_checkout(repo: &Path, orig_repo: &Path, archive_dest: &Path) -> Resul
     }
 
     enable(orig_repo, Profile::Candidate, false)?;
+    track_default_branch(orig_repo);
+    carry_land_state(archive_dest, orig_repo)?;
     if orig_repo.join(".land").is_dir() {
         let _ = run(
             &[
@@ -1521,6 +1523,57 @@ fn promote_checkout(repo: &Path, orig_repo: &Path, archive_dest: &Path) -> Resul
         archive_dest.display()
     );
     Ok(())
+}
+
+/// Move the land queue state from the archived checkout into the promoted one.
+///
+/// After the swap, `.land` (queue database, signing key, config) is still in the archive.
+/// Without it the repository silently leaves its merge queue. The mirror holds the old
+/// private history and the lock belongs to the old path, so both are dropped; `land init`
+/// rebuilds them.
+fn carry_land_state(archive: &Path, promoted: &Path) -> Result<()> {
+    let old = archive.join(".land");
+    let new = promoted.join(".land");
+    if !old.is_dir() || new.exists() {
+        return Ok(());
+    }
+    fs::rename(&old, &new)?;
+    for stale in ["mirror.git", "worktrees", "daemon.lock"] {
+        let path = new.join(stale);
+        if path.is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else if path.exists() {
+            fs::remove_file(&path)?;
+        }
+    }
+    // Queue state is local; keep it out of Git and out of the pending-work check.
+    // `check-ignore` exits 0 when ignored and 1 when not; only 0 is accepted here.
+    let ignored = git_allowed(promoted, &["check-ignore", "-q", ".land/queue.db"], &[0]).is_ok();
+    if !ignored {
+        let rel = git_allowed(promoted, &["rev-parse", "--git-path", "info/exclude"], &[0])?;
+        let exclude = promoted.join(String::from_utf8_lossy(&rel).trim());
+        if let Some(parent) = exclude.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut text = fs::read_to_string(&exclude).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str("/.land/\n");
+        fs::write(&exclude, text)?;
+    }
+    Ok(())
+}
+
+/// A clean-history checkout starts with no upstream; point the current branch at origin.
+fn track_default_branch(repo: &Path) {
+    let quiet = |args: &[&str]| git_allowed(repo, args, &[0, 1, 128]).unwrap_or_default();
+    let _ = quiet(&["fetch", "--quiet", "origin"]);
+    let head = quiet(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let branch = String::from_utf8_lossy(&head).trim().to_string();
+    if !branch.is_empty() {
+        let _ = quiet(&["branch", "--set-upstream-to", &format!("origin/{branch}"), &branch]);
+    }
 }
 
 pub fn status(repo: &Path) -> Result<Value> {
