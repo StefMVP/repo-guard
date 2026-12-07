@@ -205,12 +205,23 @@ impl PrivacyScanner {
     pub fn scan(&self, text: &str, path: &str) -> Vec<Finding> {
         let mut output = Vec::new();
         let mut seen: HashSet<(&'static str, usize)> = HashSet::new();
-        for (name, compiled) in &self.rules {
-            let mut last_pos = 0usize;
-            let mut last_line = 1usize;
-            for mat in compiled.find_iter(text).flatten() {
-                if *name == "private-repo-url"
-                    && let Some(ref pub_repo) = self.public_repo {
+        // Scan one line at a time. No rule spans a newline, and fancy_regex counts its
+        // backtrack limit over a whole search: one search over megabytes of text exceeds
+        // it, and the iterator then returns the same error forever.
+        for (index, line) in text.split('\n').enumerate() {
+            let line_no = index + 1;
+            for (name, compiled) in &self.rules {
+                for mat in compiled.find_iter(line) {
+                    // A failed search is not a clean result: report it, never skip it.
+                    let Ok(mat) = mat else {
+                        if seen.insert(("scan-incomplete", line_no)) {
+                            output.push(Finding::new("scan-incomplete", path, line_no, ""));
+                        }
+                        break;
+                    };
+                    if *name == "private-repo-url"
+                        && let Some(ref pub_repo) = self.public_repo
+                    {
                         let normalized = mat
                             .as_str()
                             .replace("github.com:", "github.com/")
@@ -220,11 +231,9 @@ impl PrivacyScanner {
                             continue;
                         }
                     }
-                let start = mat.start();
-                last_line += text[last_pos..start].bytes().filter(|&b| b == b'\n').count();
-                last_pos = start;
-                if seen.insert((*name, last_line)) {
-                    output.push(Finding::new(*name, path, last_line, ""));
+                    if seen.insert((*name, line_no)) {
+                        output.push(Finding::new(*name, path, line_no, ""));
+                    }
                 }
             }
         }
