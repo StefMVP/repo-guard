@@ -9,14 +9,12 @@ Use this layout for a public README. Apply the
    name, one short claim, and one or two real product images. Centered.
 2. **Tagline.** One bold sentence (what it does), one plain sentence (for whom
    or the main limit). Centered.
-3. **Badges.** Three or four `img.shields.io` badges, `style=flat-square`:
-   license, runtime or language, and one or two real facts (platform, network,
-   install type). No build, coverage or download badges unless they are true and
-   live.
-4. **Demo.** An animated WebP (`docs/readme/demo.webp`) of the core flow, or a
-   still when the flow has one step. Float it right of the next section
-   (`<img align="right" width="250">`) for a phone or narrow view; put it full
-   width for a desktop or terminal view. Close the float with `<br clear="right">`.
+3. **No badges.** Do not put a badge row under the title. Put the license and
+   runtime in the install section.
+4. **One visual.** Show the main idea as a diagram or a real screenshot with
+   sample data. Do not use a terminal recording: a reader cannot see the result
+   in it. Float a phone view right (`<img align="right" width="250">`) and close
+   the float with `<br clear="right">`.
 5. **Why.** Four to six bullets. A bold short claim, then one sentence.
 6. **Screens.** A table of two to four captures. Each cell has a `<picture>`
    with a dark and a light image, a bold name and a `<sub>` caption of three to
@@ -64,12 +62,11 @@ GitHub selects the image for the reader's theme:
 </picture>
 ```
 
-Make each capture in both themes. The banner and demo can use one dark image
-when they have their own background. When the app has no dark theme, put the same light capture
+Make each capture in both themes. When the app has no dark theme, put the same light capture
 in a light and a dark window frame. Do not invent a dark UI.
 
-Terminal and text captures must be readable without a click: use at most two
-columns for them in the screens table.
+Do not use terminal captures as figures. Text captures must be readable without
+a click: use at most two columns for them in the screens table.
 
 ## Media script
 
@@ -80,9 +77,9 @@ Keep the media reproducible. Add one script (for example
 - **Web UI.** Run the app on sample data. Drive a local Chromium with Stagehand
   or Playwright at the real viewport. Set each theme, capture, then frame
   (phone bezel or browser window) with ImageMagick.
-- **CLI.** Run the real commands on sample data. Show the real output in a
-  terminal-window page (light and dark), and capture it in Chromium. Do not
-  type output by hand.
+- **CLI.** Draw what the command does or finds as an HTML diagram (light and
+  dark), with values from a real run on sample data. Do not show a terminal
+  window.
 - **Visual result** (report, chart, render). Capture the real result.
 - **Animation.** Capture frames at 20 fps, then encode with
   `ffmpeg -c:v libwebp_anim -quality 82 -loop 0`. Keep it under 3 MB and
@@ -108,4 +105,4 @@ The preview uses the GitHub Markdown API and the GitHub stylesheet. It shows
 missing images, images with no alt text, `<picture>` blocks with no dark source
 and media over 3 MB in the page header. Read each
 page in light and dark mode before you push. Check the Phone width too: a floated
-demo makes the text next to it narrow on a phone.
+image makes the text next to it narrow on a phone.
