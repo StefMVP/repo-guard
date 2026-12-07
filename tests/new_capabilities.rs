@@ -620,6 +620,14 @@ else:
         String::from_utf8_lossy(&ok_prep.stderr)
     );
 
+    // The private checkout has a land queue: state that must survive the promotion,
+    // a mirror with the old history and a lock for the old path that must not.
+    let land_dir = repo.join(".land");
+    fs::create_dir_all(land_dir.join("mirror.git")).unwrap();
+    fs::write(land_dir.join("queue.db"), "queue").unwrap();
+    fs::write(land_dir.join("land_ed25519"), "key").unwrap();
+    fs::write(land_dir.join("daemon.lock"), "").unwrap();
+
     // 4. Record ready review and publish --promote
     let review_html = env._tmp.path().join("review.html");
     fs::write(
@@ -656,6 +664,9 @@ else:
         .env("REPO_GUARD_CONFIG", &env.config_dir)
         .env("REPO_GUARD_STATE", &env.state_dir)
         .env("PATH", &path_env)
+        // Promotion runs `land init`; keep it away from the developer's landd.
+        .env("LAND_REGISTRY", env._tmp.path().join("land/repos.toml"))
+        .env("LAND_SOCKET", env._tmp.path().join("land/landd.sock"))
         .output()
         .unwrap();
     assert_eq!(
@@ -673,6 +684,18 @@ else:
     let archive_path = env._tmp.path().join("_archive/demo-promote-private-history");
     assert!(archive_path.join(".git").is_dir(), "archive checkout missing");
     assert!(repo.join(".git").is_dir(), "promoted checkout missing");
+    // The land queue moved with the checkout; old-path state was dropped.
+    assert!(repo.join(".land/queue.db").is_file(), "land queue left in the archive");
+    assert!(repo.join(".land/land_ed25519").is_file(), "land signing key left in the archive");
+    assert!(!repo.join(".land/daemon.lock").exists(), "stale land lock carried over");
+    assert!(!archive_path.join(".land").exists(), "archive still holds the land queue");
+    // The clean checkout tracks origin.
+    let upstream = Command::new("git")
+        .current_dir(&repo)
+        .args(["rev-parse", "--abbrev-ref", "HEAD@{upstream}"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&upstream.stdout).trim(), "origin/main");
     let promoted_log = Command::new("git")
         .current_dir(&repo)
         .args(["log", "--format=%ae"])
