@@ -716,3 +716,23 @@ else:
     let st_json: Value = serde_json::from_slice(&st_out.stdout).unwrap();
     assert_eq!(st_json["audit"]["findings"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn planned_public_name_wins_over_a_temporary_origin() {
+    // A repository staged under a temporary name (origin demo-next) that will be
+    // renamed to its planned public name (demo) links to the planned name.
+    let env = Env::new();
+    let repo = env.make_repo("staged");
+    env.git(&repo, &["remote", "add", "origin", "https://github.com/example-owner/demo-next.git"]);
+    env.git(&repo, &["config", "repoGuard.publicRepository", "example-owner/demo"]);
+    fs::write(repo.join("README.md"), "git clone https://github.com/example-owner/demo.git\n").unwrap();
+    env.git(&repo, &["add", "README.md"]);
+    let out = Command::new(&env.bin)
+        .args(["check", "--repo", &repo.to_string_lossy(), "--mode", "tracked"])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!text.contains("private-repo-url"), "planned public URL flagged: {text}");
+}

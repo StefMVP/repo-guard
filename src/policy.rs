@@ -69,15 +69,14 @@ pub fn scoped_policy(repo: Option<&Path>, target: Option<&str>) -> Result<Policy
     if let Some(t) = target {
         cfg.public_repository = Some(t.to_string());
     } else if let Some(r) = repo {
-        match github_name(r) {
-            Ok(name) => cfg.public_repository = Some(name),
-            Err(_) => {
-                let raw = git_allowed(r, &["config", "--get", "repoGuard.publicRepository"], &[0, 1])?;
-                let planned = String::from_utf8_lossy(&raw).trim().to_string();
-                if !planned.is_empty() {
-                    cfg.public_repository = Some(planned);
-                }
-            }
+        // The planned public name (`init --target`) wins over origin: a repository can
+        // be staged under a temporary name and renamed to its planned name later.
+        let raw = git_allowed(r, &["config", "--get", "repoGuard.publicRepository"], &[0, 1])?;
+        let planned = String::from_utf8_lossy(&raw).trim().to_string();
+        if !planned.is_empty() {
+            cfg.public_repository = Some(planned);
+        } else if let Ok(name) = github_name(r) {
+            cfg.public_repository = Some(name);
         }
     }
     if let Some(repo_key) = cfg.public_repository.clone() {
