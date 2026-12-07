@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>repo-guard hero</title>
+<link rel="stylesheet" href="hero.css">
+<style>
+  :root { --accent: #c2410c; }
+  @media (prefers-color-scheme: dark) { :root { --accent: #f08a4b; } }
+  .commit { left: 48px; top: 64px; width: 610px; }
+  .commit header .end { color: var(--bad); font-weight: 600; }
+  .f { display: grid; grid-template-columns: 150px 1fr; gap: 2px 14px; padding: 13px 18px; border-top: 1px solid var(--rule); font-size: 14px; }
+  .f:first-of-type { border-top: 0; }
+  .f code { font-family: var(--mono); font-size: 13px; color: var(--bad); }
+  .f .loc { font-family: var(--mono); font-size: 13px; color: var(--ink); }
+  .f .fix { grid-column: 2; font-size: 13px; color: var(--ink-3); }
+  .hidden { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--ink-2); background: color-mix(in oklab, var(--accent) 7%, transparent); }
+  .hidden b { color: var(--accent); font-weight: 600; }
+  .gh { left: 132px; top: 372px; width: 540px; }
+  .gh pre { padding: 12px 18px; font-size: 13px; }
+</style>
+</head>
+<body>
+  <section class="copy">
+    <div class="mark"><i>g</i>repo-guard</div>
+    <h1>Stop leaks before they reach GitHub.</h1>
+    <p class="sub">Git hooks and a gh wrapper stop credentials, private names and home paths.</p>
+    <div class="proof">
+      <div><b>3</b><span>Git hooks</span></div>
+      <div><b>460+</b><span>credential rules</span></div>
+      <div><b>1</b><span>audit to go public</span></div>
+    </div>
+  </section>
+
+  <div class="stage">
+    <div class="card gh">
+      <header><b>gh pr create</b><span class="end warn">not posted</span></header>
+      <pre class="mono"><span class="bad">private-domain</span>  --body:1
+<span class="warn">repo-guard: gh did not post the text.</span></pre>
+    </div>
+
+    <div class="card commit">
+      <header><b>git commit -m "Add sync"</b><span class="end">stopped &middot; 3 findings</span></header>
+      <div class="f"><code>github-pat</code><span class="loc">settings.py:3</span><span class="fix">Credential: remove it.</span></div>
+      <div class="f"><code>private-name</code><span class="loc">README.md:5</span><span class="fix">Remove the name, or add it to [public_terms].</span></div>
+      <div class="f"><code>personal-path</code><span class="loc">README.md:4</span><span class="fix">Use /home/example/, $HOME or &lt;home&gt; in public text.</span></div>
+      <div class="hidden"><b>Rule, file and line only.</b> repo-guard does not print the matched value.</div>
+    </div>
+  </div>
+</body>
+</html>
