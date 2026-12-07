@@ -815,10 +815,10 @@ select,button{font:inherit;padding:3px 8px;border:1px solid #d1d9e0;border-radiu
 .seg button[aria-pressed=true]{background:#1f2328;color:#fff;border-color:#1f2328}
 button:disabled{opacity:.4;cursor:default}
 .meta{color:#59636e}.meta code{font-size:12px}.warn{color:#d1242f;font-weight:600}
-main{display:flex;gap:16px;justify-content:center;align-items:flex-start;padding:16px}
-.col{flex:0 1 auto;display:flex;flex-direction:column;gap:6px}
+main{display:flex;flex-wrap:wrap;gap:16px;justify-content:safe center;align-items:flex-start;padding:16px}
+.col{flex:0 1 auto;max-width:100%;display:flex;flex-direction:column;gap:6px}
 .col>span{font-weight:600;color:#59636e}
-iframe{border:0;display:block;border-radius:6px;background:transparent}
+iframe{border:0;display:block;max-width:100%;border-radius:6px;background:transparent}
 .empty{padding:40px;color:#59636e}
 </style></head><body>
 <header>

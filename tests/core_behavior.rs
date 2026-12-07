@@ -304,6 +304,10 @@ fn check_text_file_history_and_readme_preview() {
     let r_pv: Value = serde_json::from_slice(&r_prev.stdout).unwrap();
     assert_eq!(r_pv["repos"][0]["missing"].as_array().unwrap().len(), 1);
     assert!(out_rust.is_file());
+    let preview_html = fs::read_to_string(&out_rust).unwrap();
+    assert!(preview_html.contains("flex-wrap:wrap"));
+    assert!(preview_html.contains("justify-content:safe center"));
+    assert!(preview_html.contains("max-width:100%"));
 }
 
 #[test]
