@@ -176,8 +176,8 @@ fn staged_credentials_privacy_paths_binaries_and_approvals() {
         "private-name",
         "personal-path",
         "worktree-path",
-        "tailnet-host",
-        "sensitive-file",
+        "private-domain",
+        "sensitive-filename",
         "binary-review",
     ] {
         assert!(rules.contains(expected), "missing rule {expected}; got {rules:?}");
@@ -304,4 +304,70 @@ fn check_text_file_history_and_readme_preview() {
     let r_pv: Value = serde_json::from_slice(&r_prev.stdout).unwrap();
     assert_eq!(r_pv["repos"][0]["missing"].as_array().unwrap().len(), 1);
     assert!(out_rust.is_file());
+}
+
+#[test]
+fn pre_push_private_raw_url_uses_remotes_exclusion_without_weakening_new_or_candidate_checks() {
+    let h = Harness::new();
+    let bare = h._tmp.path().join("origin.git");
+    fs::create_dir_all(&bare).unwrap();
+    h.git(&bare, &["init", "-q", "--bare", "--initial-branch=main"]);
+
+    let repo = h.make_repo("private-raw-url", "private");
+    let bare_s = bare.to_string_lossy().to_string();
+    h.git(&repo, &["remote", "add", "origin", &bare_s]);
+
+    // Legacy historical commit already on origin/main containing a >1MB tracked binary blob
+    let legacy_blob = vec![0u8; 1_100_000];
+    h.stage(&repo, "legacy.bin", &legacy_blob);
+    h.commit(&repo, "Legacy import");
+    h.git(&repo, &["-c", "core.hooksPath=/dev/null", "push", "-q", "-u", "origin", "main"]);
+    let pushed_sha = h.git(&repo, &["rev-parse", "HEAD"]);
+    let zero_sha = "0".repeat(40);
+    let repo_s = repo.to_string_lossy().to_string();
+
+    // 1. Private repo pushing already-pushed commit to a raw SSH URL (new ref) must pass
+    let raw_url = "spark3:spark/git/demo.git";
+    let push_stdin = format!("refs/heads/main {pushed_sha} refs/jobs/j1 {zero_sha}\n");
+    let res_ok = h.run_rust(
+        &["hook", "pre-push", "--repo", &repo_s, raw_url, raw_url],
+        Some(push_stdin.as_bytes()),
+        &[],
+    );
+    assert_eq!(
+        res_ok.status.code(),
+        Some(0),
+        "private raw-URL push of already-pushed commit should pass; stderr={}",
+        String::from_utf8_lossy(&res_ok.stderr)
+    );
+
+    // 2. Private repo pushing a NEW unpushed commit with a secret to the raw URL must STILL FAIL
+    let fake_token = format!("ghp_{}", "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2");
+    h.stage(&repo, "new_secret.py", format!("TOKEN = \"{fake_token}\"\n").as_bytes());
+    h.commit(&repo, "Unpushed secret");
+    let new_sha = h.git(&repo, &["rev-parse", "HEAD"]);
+    let new_stdin = format!("refs/heads/main {new_sha} refs/jobs/j2 {zero_sha}\n");
+    let res_secret = h.run_rust(
+        &["hook", "pre-push", "--repo", &repo_s, raw_url, raw_url],
+        Some(new_stdin.as_bytes()),
+        &[],
+    );
+    assert_eq!(
+        res_secret.status.code(),
+        Some(1),
+        "new unpushed secret on private raw-URL push must still be blocked"
+    );
+
+    // 3. Candidate (public) repo pushing already-pushed legacy history to a raw URL must STILL FAIL
+    h.git(&repo, &["config", "repoGuard.profile", "candidate"]);
+    let res_cand = h.run_rust(
+        &["hook", "pre-push", "--repo", &repo_s, raw_url, raw_url],
+        Some(push_stdin.as_bytes()),
+        &[],
+    );
+    assert_eq!(
+        res_cand.status.code(),
+        Some(1),
+        "candidate profile must still scan full history on raw-URL push"
+    );
 }
