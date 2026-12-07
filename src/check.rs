@@ -883,6 +883,10 @@ pub fn strip_leading_newlines(slice: &[u8]) -> &[u8] {
 
 const FIXES: &[(&str, &str)] = &[
     (
+        "scan-incomplete",
+        "scan-incomplete: a privacy rule could not finish on this line. Shorten or split the line, then scan again.",
+    ),
+    (
         "personal-path",
         "personal-path: use /home/example/, $HOME or <home> in public text.",
     ),
