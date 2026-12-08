@@ -3,7 +3,15 @@
 set -eu
 self_real=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
 repo_root=$(dirname -- "$(dirname -- "$self_real")")
-bin="$repo_root/target/release/repo-guard"
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  case "$CARGO_TARGET_DIR" in
+    /*) target_dir="$CARGO_TARGET_DIR" ;;
+    *) target_dir="$PWD/$CARGO_TARGET_DIR" ;;
+  esac
+else
+  target_dir="$repo_root/target"
+fi
+bin="${target_dir%/}/release/repo-guard"
 if [ ! -x "$bin" ]; then
   cargo build --release --manifest-path "$repo_root/Cargo.toml" >&2
 fi

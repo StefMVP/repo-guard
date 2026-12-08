@@ -456,3 +456,88 @@ fn pre_push_private_raw_url_uses_remotes_exclusion_without_weakening_new_or_cand
         "candidate profile must still scan full history on raw-URL push"
     );
 }
+
+#[test]
+fn bin_wrapper_respects_cargo_target_dir_absolute_and_relative() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let wrapper_src = repo_root.join("bin/repo-guard");
+    let compiled_bin = PathBuf::from(env!("CARGO_BIN_EXE_repo-guard"));
+
+    let tmp = TempDir::new().expect("tempdir");
+
+    // Populate a fresh external CARGO_TARGET_DIR with the real compiled binary.
+    let ext_target = tmp.path().join("external-target");
+    let ext_release = ext_target.join("release");
+    fs::create_dir_all(&ext_release).unwrap();
+    let ext_bin = ext_release.join("repo-guard");
+    fs::copy(&compiled_bin, &ext_bin).unwrap();
+    fs::set_permissions(&ext_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. Copy the wrapper into an isolated root with no local target/release/repo-guard so this
+    //    test stays red before the fix even when repo_root/target/release/repo-guard exists.
+    let isolated_root = tmp.path().join("isolated-repo");
+    let isolated_bin_dir = isolated_root.join("bin");
+    fs::create_dir_all(&isolated_bin_dir).unwrap();
+    let isolated_wrapper = isolated_bin_dir.join("repo-guard");
+    fs::copy(&wrapper_src, &isolated_wrapper).unwrap();
+    fs::set_permissions(&isolated_wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Absolute CARGO_TARGET_DIR
+    let out_abs = Command::new(&isolated_wrapper)
+        .arg("--version")
+        .env("CARGO_TARGET_DIR", &ext_target)
+        .output()
+        .expect("run wrapper with absolute CARGO_TARGET_DIR");
+    assert!(
+        out_abs.status.success(),
+        "wrapper failed with absolute CARGO_TARGET_DIR: stderr={}",
+        String::from_utf8_lossy(&out_abs.stderr)
+    );
+    let stdout_abs = String::from_utf8_lossy(&out_abs.stdout);
+    assert!(
+        stdout_abs.contains("repo-guard"),
+        "expected version output, got: {stdout_abs}"
+    );
+
+    // Relative CARGO_TARGET_DIR (resolved relative to PWD, matching Cargo)
+    let rel_name = "relative-target";
+    let rel_release = tmp.path().join(rel_name).join("release");
+    fs::create_dir_all(&rel_release).unwrap();
+    let rel_bin = rel_release.join("repo-guard");
+    fs::copy(&compiled_bin, &rel_bin).unwrap();
+    fs::set_permissions(&rel_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out_rel = Command::new(&isolated_wrapper)
+        .arg("--version")
+        .current_dir(tmp.path())
+        .env("CARGO_TARGET_DIR", rel_name)
+        .output()
+        .expect("run wrapper with relative CARGO_TARGET_DIR");
+    assert!(
+        out_rel.status.success(),
+        "wrapper failed with relative CARGO_TARGET_DIR: stderr={}",
+        String::from_utf8_lossy(&out_rel.stderr)
+    );
+    let stdout_rel = String::from_utf8_lossy(&out_rel.stdout);
+    assert!(
+        stdout_rel.contains("repo-guard"),
+        "expected version output, got: {stdout_rel}"
+    );
+
+    // 2. Real bin/repo-guard with external CARGO_TARGET_DIR
+    let out_real = Command::new(&wrapper_src)
+        .arg("--version")
+        .env("CARGO_TARGET_DIR", &ext_target)
+        .output()
+        .expect("run real bin/repo-guard with CARGO_TARGET_DIR");
+    assert!(
+        out_real.status.success(),
+        "real bin/repo-guard failed with CARGO_TARGET_DIR: stderr={}",
+        String::from_utf8_lossy(&out_real.stderr)
+    );
+    let stdout_real = String::from_utf8_lossy(&out_real.stdout);
+    assert!(
+        stdout_real.contains("repo-guard"),
+        "expected version output, got: {stdout_real}"
+    );
+}
