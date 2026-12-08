@@ -5,15 +5,16 @@
 
 # repo-guard
 
-Keep credentials, private names and home paths out of Git and GitHub. Git hooks, a gh wrapper and a release audit stop them.
+Never leak a secret, a client name or a home path to GitHub again. repo-guard stops it before it leaves your machine.
 
 ## Why
 
-- **Stops the leak before the commit.** Hooks check the staged files, the commit message and each pushed commit.
-- **Your names, not only keys.** [Betterleaks](https://github.com/betterleaks/betterleaks) finds credentials. Your policy adds private names, domains, email addresses, home paths and links to your other repositories.
-- **Shows where, never what.** Each finding gives the rule, file and line. It does not print the matched value.
-- **Checks GitHub text.** The `gh` wrapper checks pull request, issue, release, repository and gist text before `gh` posts it.
-- **A gated public release.** `prepare-public` audits all history and GitHub content. `publish` makes the repository public only after a ready review.
+- **Leaks happen in boring places.** Not only keys in code: a client name in a commit message, your home path in a log, a link to a private repository in an issue.
+- **Bad commits stop on your machine.** Git hooks check the staged files, the commit message and each pushed commit.
+- **It knows your names, not only keys.** [Betterleaks](https://github.com/betterleaks/betterleaks) finds credentials. Your policy adds private names, domains, email addresses, home paths and links to your other repositories.
+- **It checks what you post.** The `gh` wrapper checks pull request, issue, release, repository and gist text before `gh` sends it.
+- **It shows where, never what.** Each finding gives the rule, file and line. It never prints the secret, so the warning cannot leak it again.
+- **Going public is safe.** `prepare-public` audits all history and GitHub content first. `publish` makes the repository public only after a ready review.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/gates-dark.webp">
@@ -32,7 +33,7 @@ $EDITOR ~/.config/repo-guard/policy.toml     # add your private names
 repo-guard enable --global                   # hooks in every repository (private profile)
 ```
 
-Then commit as usual. A commit with a finding stops:
+Then commit as usual. A commit with a finding stops and shows the rule, file and line.
 
 To check a repository that is public, or that you will publish, turn on the full check in that clone:
 
