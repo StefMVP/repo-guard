@@ -1,12 +1,12 @@
 use crate::check::{
-    author_findings, check, staged_blobs, strip_leading_newlines, AuthorApprovalRecord,
-    AuthorIdentity,
+    AuthorApprovalRecord, AuthorIdentity, author_findings, check, staged_blobs,
+    strip_leading_newlines,
 };
-use crate::policy::{privacy, scoped_policy, Policy};
+use crate::policy::{Policy, privacy, scoped_policy};
 use crate::process::{
-    cli_path, gh_json, git, git_allowed, github_name, load_json, policy_hash, repo_profile,
-    require_clean, require_git_hooks, run, save_json, sha256_hex, shell_join, skill_dir,
-    state_dir,
+    cached_regex, cli_path, ensure_state_dir, gh_json, git, git_allowed, github_name, load_json,
+    policy_hash, repo_profile, require_clean, require_git_hooks, run, save_json, sha256_hex,
+    shell_join, skill_dir, state_dir,
 };
 use crate::report;
 use crate::scanner::scanner;
@@ -17,13 +17,14 @@ use crate::types::{
 
 const MAX_GITHUB_DESCRIPTION_CHARS: usize = 100;
 use fancy_regex::Regex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{BufRead, Cursor, Read};
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 use zip::ZipArchive;
 
 const MANUAL_SURFACES: &[&str] = &[
@@ -61,14 +62,20 @@ pub fn enable(repo: &Path, profile: Profile, allow_private: bool) -> Result<Valu
             "This checkout has the candidate profile. Add --allow-private to lower it to private.",
         ));
     }
-    git(repo, &["config", "--local", "repoGuard.profile", profile.as_str()])?;
+    git(
+        repo,
+        &["config", "--local", "repoGuard.profile", profile.as_str()],
+    )?;
     let cli = cli_path().to_string_lossy().to_string();
     for event in HookEvent::ALL {
         let ev = event.as_str();
         let key = format!("hook.repo-guard-{ev}");
         git(repo, &["config", "--local", &format!("{key}.event"), ev])?;
         let cmd = shell_join(&[cli.clone(), "hook".to_string(), ev.to_string()]);
-        git(repo, &["config", "--local", &format!("{key}.command"), &cmd])?;
+        git(
+            repo,
+            &["config", "--local", &format!("{key}.command"), &cmd],
+        )?;
     }
     let hooks: Vec<&str> = HookEvent::ALL.iter().map(|e| e.as_str()).collect();
     Ok(json!({
@@ -120,7 +127,8 @@ pub fn enable_global() -> Result<Value> {
 }
 
 pub fn init_repo(repo: &Path, target: &str) -> Result<Value> {
-    let re = Regex::new(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").expect("valid regex");
+    static OWNER_REPO_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let re = cached_regex(&OWNER_REPO_RE, r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")?;
     if !re.is_match(target).unwrap_or(false) {
         return Err(GuardError::new(
             "Use an exact OWNER/REPO as the planned target.",
@@ -130,7 +138,10 @@ pub fn init_repo(repo: &Path, target: &str) -> Result<Value> {
     let noreply = format!("{owner}@users.noreply.github.com");
     git(repo, &["config", "--local", "user.name", owner])?;
     git(repo, &["config", "--local", "user.email", &noreply])?;
-    git(repo, &["config", "--local", "repoGuard.publicRepository", target])?;
+    git(
+        repo,
+        &["config", "--local", "repoGuard.publicRepository", target],
+    )?;
     let enabled = enable(repo, Profile::Candidate, false)?;
     Ok(json!({
         "repo": repo.to_string_lossy(),
@@ -142,8 +153,9 @@ pub fn init_repo(repo: &Path, target: &str) -> Result<Value> {
 }
 
 pub fn clean_history(repo: &Path, destination: &Path, confirm: &str) -> Result<Value> {
+    static TARGET_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
     require_clean(repo)?;
-    let target_re = Regex::new(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").expect("valid regex");
+    let target_re = cached_regex(&TARGET_RE, r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")?;
     let name = match github_name(repo) {
         Ok(origin_name) => {
             if !confirm.eq_ignore_ascii_case(&origin_name) {
@@ -151,7 +163,9 @@ pub fn clean_history(repo: &Path, destination: &Path, confirm: &str) -> Result<V
                     "Confirm the source OWNER/REPO for the requested history removal.",
                 ));
             }
-            if gh_json(repo, &format!("repos/{origin_name}"), false)?["private"].as_bool() != Some(true) {
+            if gh_json(repo, &format!("repos/{origin_name}"), false)?["private"].as_bool()
+                != Some(true)
+            {
                 return Err(GuardError::new(
                     "This first-release command requires a private source repository.",
                 ));
@@ -344,7 +358,10 @@ pub fn clean_history(repo: &Path, destination: &Path, confirm: &str) -> Result<V
         "tracked_files": entries.len(),
         "needs_release_review": true,
     });
-    save_json(&state_dir(&resolved_dest)?.join("clean-source.json"), &record)?;
+    save_json(
+        &ensure_state_dir(&resolved_dest)?.join("clean-source.json"),
+        &record,
+    )?;
     Ok(record)
 }
 
@@ -375,7 +392,12 @@ pub fn github_surface(repo: &Path) -> Result<Value> {
         obj.remove("temp_clone_token");
     }
     let actions_permissions = gh_json(repo, &format!("repos/{name}/actions/permissions"), false)?;
-    if !actions_permissions.is_object() || actions_permissions.get("enabled").and_then(|v| v.as_bool()).is_none() {
+    if !actions_permissions.is_object()
+        || actions_permissions
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .is_none()
+    {
         return Err(GuardError::new("Cannot read GitHub Actions status."));
     }
     let resource_names = [
@@ -412,9 +434,10 @@ pub fn github_surface(repo: &Path) -> Result<Value> {
             if let Some(items) = page.as_array() {
                 for item in items {
                     if item.get("pull_request").is_some()
-                        && let Some(num) = item.get("number").and_then(|v| v.as_u64()) {
-                            pulls.push(num);
-                        }
+                        && let Some(num) = item.get("number").and_then(|v| v.as_u64())
+                    {
+                        pulls.push(num);
+                    }
                 }
             }
         }
@@ -449,7 +472,11 @@ pub fn snapshot(repo: &Path, surface: &Value) -> Result<String> {
     let state = state_dir(repo)?;
     let head = git(repo, &["rev-parse", "HEAD"])?;
     let refs = git(repo, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
-    let pub_repo = git_allowed(repo, &["config", "--get", "repoGuard.publicRepository"], &[0, 1])?;
+    let pub_repo = git_allowed(
+        repo,
+        &["config", "--get", "repoGuard.publicRepository"],
+        &[0, 1],
+    )?;
     let p_hash = policy_hash()?;
     let ex: Value = load_json(&state.join("scanner-exceptions.json"))?.unwrap_or_else(|| json!({}));
     let bin: Value = load_json(&state.join("binary-reviews.json"))?.unwrap_or_else(|| json!({}));
@@ -490,7 +517,13 @@ fn canonical_json(value: &Value) -> String {
             keys.sort();
             let items: Vec<String> = keys
                 .into_iter()
-                .map(|k| format!("{}: {}", serde_json::to_string(k).unwrap(), canonical_json(&map[k])))
+                .map(|k| {
+                    format!(
+                        "{}: {}",
+                        serde_json::to_string(k).unwrap_or_default(),
+                        canonical_json(&map[k])
+                    )
+                })
                 .collect();
             format!("{{{}}}", items.join(", "))
         }
@@ -503,10 +536,10 @@ pub fn surface_text(value: &Value, approved: &[AuthorIdentity]) -> String {
             if let (Some(name), Some(email)) = (
                 map.get("name").and_then(|v| v.as_str()),
                 map.get("email").and_then(|v| v.as_str()),
-            )
-                && approved.iter().any(|a| a.name == name && a.email == email) {
-                    return String::new();
-                }
+            ) && approved.iter().any(|a| a.name == name && a.email == email)
+            {
+                return String::new();
+            }
             map.values()
                 .map(|v| surface_text(v, approved))
                 .collect::<Vec<_>>()
@@ -548,7 +581,10 @@ pub fn archive_text(data: &[u8]) -> Result<Vec<u8>> {
                     "A GitHub archive contains binary data. Review or remove it first.",
                 ));
             }
-            let mut piece = entry.name().as_bytes().to_vec();
+            let entry_name = entry
+                .name()
+                .map_err(|_| GuardError::new("A GitHub archive could not be read completely."))?;
+            let mut piece = entry_name.as_bytes().to_vec();
             piece.push(b'\n');
             piece.extend_from_slice(&content);
             result.push(piece);
@@ -570,11 +606,13 @@ fn tree_files(repo: &Path, revision: &str, limit: usize) -> Result<Vec<(String, 
         let meta = String::from_utf8_lossy(&entry[..tab]);
         let name = String::from_utf8_lossy(&entry[tab + 1..]).to_string();
         let parts: Vec<&str> = meta.split_whitespace().collect();
-        if parts.len() >= 4 && matches!(parts[0], "100644" | "100755")
+        if parts.len() >= 4
+            && matches!(parts[0], "100644" | "100755")
             && let Ok(sz) = parts[3].parse::<usize>()
-                && sz <= limit {
-                    entries.push((name, parts[2].to_string()));
-                }
+            && sz <= limit
+        {
+            entries.push((name, parts[2].to_string()));
+        }
     }
     if entries.is_empty() {
         return Ok(Vec::new());
@@ -617,32 +655,74 @@ fn tree_files(repo: &Path, revision: &str, limit: usize) -> Result<Vec<(String, 
 
 pub fn configuration(repo: &Path) -> Result<Vec<Value>> {
     let settings: &[(&str, &str)] = &[
-        ("path", r#"(?<![\w.:/~$-])/(?:home|Users|opt|etc|var|srv|mnt|media|tmp|root|usr/local)(?:/[^\s'"`<>()\[\]{},;]*)*"#),
+        (
+            "path",
+            r#"(?<![\w.:/~$-])/(?:home|Users|opt|etc|var|srv|mnt|media|tmp|root|usr/local)(?:/[^\s'"`<>()\[\]{},;]*)*"#,
+        ),
         ("path", r#"(?<![\w])[A-Za-z]:\\[^\s'"<>]+"#),
-        ("home-path", r#"(?:~|\$HOME|\$\{HOME\})/[^\s'"`<>()\[\]{},;]+"#),
-        ("home-path", r#"Path\.home\(\)\s*/\s*f?(['"])[^'"]+\1|expanduser\(\s*(['"])[^'"]+\2\)|os\.homedir\(\)"#),
+        (
+            "home-path",
+            r#"(?:~|\$HOME|\$\{HOME\})/[^\s'"`<>()\[\]{},;]+"#,
+        ),
+        (
+            "home-path",
+            r#"Path\.home\(\)\s*/\s*f?(['"])[^'"]+\1|expanduser\(\s*(['"])[^'"]+\2\)|os\.homedir\(\)"#,
+        ),
         ("host", r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b"),
-        ("host", r"\b(?:[a-z0-9-]+\.)+(?:local|lan|internal|home\.arpa|ts\.net)\b"),
-        ("host", r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b"),
+        (
+            "host",
+            r"\b(?:[a-z0-9-]+\.)+(?:local|lan|internal|home\.arpa|ts\.net)\b",
+        ),
+        (
+            "host",
+            r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b",
+        ),
         ("url", r#"https?://[^\s'"`<>)\]},]+"#),
         ("email", r"(?<![\w.+:/-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"),
-        ("command", r#"\b(?:run|call|check_call|check_output|Popen|spawn|spawnSync|execFile|execFileSync|Command|execa)\(\s*\[?\s*['"]([\w.+-]+)['"]"#),
-        ("constant", r#"^(?:export\s+)?(?:const\s+|readonly\s+|static\s+|final\s+)*([A-Z][A-Z0-9_]{2,})\s*(?::[^=\n]+)?=\s*['"\[{(\d-]"#),
-        ("number", r#"(?i)\b(\w*(?:timeout|limit|max|min|size|port|retries|retry|interval|delay|ttl|threshold|batch|depth|days|hours|minutes|seconds|workers|jobs|concurrency)\w*)['"]?\s*[:=]\s*(\d[\d_.]*)\b(?!\s*\*)"#),
+        (
+            "command",
+            r#"\b(?:run|call|check_call|check_output|Popen|spawn|spawnSync|execFile|execFileSync|Command|execa)\(\s*\[?\s*['"]([\w.+-]+)['"]"#,
+        ),
+        (
+            "constant",
+            r#"^(?:export\s+)?(?:const\s+|readonly\s+|static\s+|final\s+)*([A-Z][A-Z0-9_]{2,})\s*(?::[^=\n]+)?=\s*['"\[{(\d-]"#,
+        ),
+        (
+            "number",
+            r#"(?i)\b(\w*(?:timeout|limit|max|min|size|port|retries|retry|interval|delay|ttl|threshold|batch|depth|days|hours|minutes|seconds|workers|jobs|concurrency)\w*)['"]?\s*[:=]\s*(\d[\d_.]*)\b(?!\s*\*)"#,
+        ),
         ("number", r"\b\d+(?:\s*\*\s*1024)+\b"),
     ];
-    let compiled: Vec<(&str, Regex)> = settings
-        .iter()
-        .map(|(k, p)| (*k, Regex::new(p).expect("valid setting regex")))
-        .collect();
-    let doc_re = Regex::new(r"(?i)\.(?:md|markdown|rst|txt|adoc)$|(?:^|/)(?:LICEN[CS]E|COPYING|NOTICE)[^/]*$").expect("valid regex");
-    let not_settings_re = Regex::new(
-        r"(?i)(?:^|/)(?:tests?|testdata|fixtures|__tests__|spec|vendor|node_modules)/|(?:^|/)(?:test_[^/]*|[^/]*_test\.[^/]+|[^/]*\.(?:test|spec)\.[^/]+|conftest\.py)$|(?:^|/)(?:go\.sum|[^/]*\.lock|package-lock\.json|pnpm-lock\.yaml)$"
-    ).expect("valid regex");
-    let url_creds_re = Regex::new(r"^(https?://)[^/@\s]*@").expect("valid regex");
+    let mut compiled: Vec<(&str, Regex)> = Vec::with_capacity(settings.len());
+    for (k, p) in settings {
+        let re = Regex::new(p)
+            .map_err(|err| GuardError::new(format!("Invalid setting regex: {err}")))?;
+        compiled.push((*k, re));
+    }
+    static DOC_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static NOT_SETTINGS_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static URL_CREDS_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let doc_re = cached_regex(
+        &DOC_RE,
+        r"(?i)\.(?:md|markdown|rst|txt|adoc)$|(?:^|/)(?:LICEN[CS]E|COPYING|NOTICE)[^/]*$",
+    )?;
+    let not_settings_re = cached_regex(
+        &NOT_SETTINGS_RE,
+        r"(?i)(?:^|/)(?:tests?|testdata|fixtures|__tests__|spec|vendor|node_modules)/|(?:^|/)(?:test_[^/]*|[^/]*_test\.[^/]+|[^/]*\.(?:test|spec)\.[^/]+|conftest\.py)$|(?:^|/)(?:go\.sum|[^/]*\.lock|package-lock\.json|pnpm-lock\.yaml)$",
+    )?;
+    let url_creds_re = cached_regex(&URL_CREDS_RE, r"^(https?://)[^/@\s]*@")?;
 
     let doc_kinds = ["path", "home-path", "host"];
-    let order = ["path", "home-path", "host", "url", "email", "command", "constant", "number"];
+    let order = [
+        "path",
+        "home-path",
+        "host",
+        "url",
+        "email",
+        "command",
+        "constant",
+        "number",
+    ];
     let mut found: HashMap<(&str, String), (String, usize, usize)> = HashMap::new();
 
     for (name, content) in tree_files(repo, "HEAD", 1024 * 1024)? {
@@ -714,7 +794,7 @@ pub fn configuration(repo: &Path) -> Result<Vec<Value>> {
 }
 
 fn write_report(repo: &Path, audit: &Value) -> Result<String> {
-    let state = state_dir(repo)?;
+    let state = ensure_state_dir(repo)?;
     let dest = state.join("report.html");
     let record: Value = load_json(&state.join("review.json"))?.unwrap_or_else(|| json!({}));
     let source = state.join("review.html");
@@ -753,14 +833,17 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
         ));
     }
     if let Some(t) = target {
-        let re = Regex::new(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").expect("valid regex");
+        static TARGET_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+        let re = cached_regex(&TARGET_RE, r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")?;
         if !re.is_match(t).unwrap_or(false) {
             return Err(GuardError::new(
                 "Use an exact OWNER/REPO as the planned target.",
             ));
         }
     }
-    if String::from_utf8_lossy(&git(repo, &["rev-parse", "--is-shallow-repository"])?).trim() == "true" {
+    if String::from_utf8_lossy(&git(repo, &["rev-parse", "--is-shallow-repository"])?).trim()
+        == "true"
+    {
         return Err(GuardError::new(
             "Full history is required. Fetch the complete repository before this audit.",
         ));
@@ -776,8 +859,8 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
 
     let surface = match scope {
         AuditScope::Local => {
-            let source: Value =
-                load_json(&state_dir(repo)?.join("clean-source.json"))?.unwrap_or_else(|| json!({}));
+            let source: Value = load_json(&state_dir(repo)?.join("clean-source.json"))?
+                .unwrap_or_else(|| json!({}));
             let name = if let Some(t) = target {
                 t.to_string()
             } else if let Some(sr) = source["source_repository"].as_str() {
@@ -789,7 +872,10 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
                     )
                 })?
             };
-            git(repo, &["config", "--local", "repoGuard.publicRepository", &name])?;
+            git(
+                repo,
+                &["config", "--local", "repoGuard.publicRepository", &name],
+            )?;
             json!({
                 "repository": {"full_name": name, "private": Value::Null},
                 "resources": {},
@@ -873,17 +959,21 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
             }
         }
     }
-    if let Some(pages) = resources.get("actions/artifacts").and_then(|v| v.as_array()) {
+    if let Some(pages) = resources
+        .get("actions/artifacts")
+        .and_then(|v| v.as_array())
+    {
         for page in pages {
             if let Some(arts) = page.get("artifacts").and_then(|v| v.as_array()) {
                 for item in arts {
                     if item.get("expired").and_then(|v| v.as_bool()) != Some(true)
-                        && let Some(id) = item.get("id") {
-                            archive_jobs.push((
-                                format!("repos/{name}/actions/artifacts/{id}/zip"),
-                                format!("Actions artifact {id}"),
-                            ));
-                        }
+                        && let Some(id) = item.get("id")
+                    {
+                        archive_jobs.push((
+                            format!("repos/{name}/actions/artifacts/{id}/zip"),
+                            format!("Actions artifact {id}"),
+                        ));
+                    }
                 }
             }
         }
@@ -904,7 +994,8 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
                         )?
                         .stdout;
                         let text = archive_text(&data)?;
-                        let mut f = scanner(Some(repo), ScanMode::History, None, Some(&text), label)?;
+                        let mut f =
+                            scanner(Some(repo), ScanMode::History, None, Some(&text), label)?;
                         f.extend(privacy(&String::from_utf8_lossy(&text), label, cfg_ref)?);
                         Ok(f)
                     })
@@ -921,7 +1012,11 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
     }
 
     // Media review
-    let media_re = Regex::new(r"(?i)\.(?:png|jpe?g|gif|webp|pdf|zip|gz|mp4|wav)$").expect("valid regex");
+    static MEDIA_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let media_re = cached_regex(
+        &MEDIA_RE,
+        r"(?i)\.(?:png|jpe?g|gif|webp|pdf|zip|gz|mp4|wav)$",
+    )?;
     let raw_media = git(
         repo,
         &[
@@ -975,7 +1070,11 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
         let mut req = oids.join("\n");
         req.push('\n');
         let batch = run(
-            &["git".to_string(), "cat-file".to_string(), "--batch".to_string()],
+            &[
+                "git".to_string(),
+                "cat-file".to_string(),
+                "--batch".to_string(),
+            ],
             Some(repo),
             Some(req.as_bytes()),
             &[0],
@@ -1001,21 +1100,24 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
                 .read_exact(&mut nl)
                 .map_err(|_| GuardError::new("Git did not return the complete media object."))?;
             if nl[0] != b'\n' {
-                return Err(GuardError::new("Git did not return the complete media object."));
+                return Err(GuardError::new(
+                    "Git did not return the complete media object.",
+                ));
             }
             digests.insert(oid.clone(), sha256_hex(&content));
         }
         for item in &binary_paths {
             let oid = item["object"].as_str().unwrap_or("");
             if let Some(d) = digests.get(oid)
-                && !approved_bins.contains_key(d) {
-                    output.push(Finding::new(
-                        "media-review",
-                        item["path"].as_str().unwrap_or(""),
-                        0,
-                        item["commit"].as_str().unwrap_or(""),
-                    ));
-                }
+                && !approved_bins.contains_key(d)
+            {
+                output.push(Finding::new(
+                    "media-review",
+                    item["path"].as_str().unwrap_or(""),
+                    0,
+                    item["commit"].as_str().unwrap_or(""),
+                ));
+            }
         }
     }
 
@@ -1041,7 +1143,12 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
     if surface["repository"]["private"].as_bool() == Some(false)
         && !scanning_off(&surface["repository"]).is_empty()
     {
-        output.push(Finding::new("secret-scanning-off", "GitHub settings", 0, ""));
+        output.push(Finding::new(
+            "secret-scanning-off",
+            "GitHub settings",
+            0,
+            "",
+        ));
     }
 
     if let Some(desc) = surface["repository"]["description"]
@@ -1051,11 +1158,15 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
     {
         if desc.contains('\u{2014}') || desc.contains(" \u{2013} ") {
             output.push(
-                Finding::new("github-description-em-dash", "GitHub description", 0, "").with_details(
-                    Severity::Error,
-                    "GitHub description contains an em-dash or spaced en-dash.",
-                    Some("Replace the dash with a comma, colon, or short plain sentence.".to_string()),
-                ),
+                Finding::new("github-description-em-dash", "GitHub description", 0, "")
+                    .with_details(
+                        Severity::Error,
+                        "GitHub description contains an em-dash or spaced en-dash.",
+                        Some(
+                            "Replace the dash with a comma, colon, or short plain sentence."
+                                .to_string(),
+                        ),
+                    ),
             );
         }
         let char_count = desc.chars().count();
@@ -1086,20 +1197,27 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
     {
         output.push(Finding::new("missing-readme", "README.md", 0, ""));
     }
-    let license_re = Regex::new(r"(?i)^(?:LICEN[CS]E|COPYING)(?:\..*)?$").expect("valid regex");
-    if !files.iter().any(|f| license_re.is_match(f).unwrap_or(false)) {
+    static LICENSE_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let license_re = cached_regex(&LICENSE_RE, r"(?i)^(?:LICEN[CS]E|COPYING)(?:\..*)?$")?;
+    if !files
+        .iter()
+        .any(|f| license_re.is_match(f).unwrap_or(false))
+    {
         output.push(Finding::new("missing-license", "LICENSE", 0, ""));
     }
-    let checklist_re =
-        Regex::new(r"(?i)^#{1,6}\s+(?:testing|tests|validation|release checklist)\s*$")
-            .expect("valid regex");
+    static CHECKLIST_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let checklist_re = cached_regex(
+        &CHECKLIST_RE,
+        r"(?i)^#{1,6}\s+(?:testing|tests|validation|release checklist)\s*$",
+    )?;
     let mut readmes: Vec<&String> = files
         .iter()
         .filter(|f| !f.contains('/') && f.to_lowercase().starts_with("readme"))
         .collect();
     readmes.sort();
     for readme in readmes {
-        let text = String::from_utf8_lossy(&git(repo, &["show", &format!("HEAD:{readme}")])?).to_string();
+        let text =
+            String::from_utf8_lossy(&git(repo, &["show", &format!("HEAD:{readme}")])?).to_string();
         for (idx, line) in text.lines().enumerate() {
             if checklist_re.is_match(line).unwrap_or(false) {
                 output.push(Finding::new("readme-checklist", readme, idx + 1, ""));
@@ -1130,10 +1248,11 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
         "review_guide": skill_dir().join("references/release-review.md").to_string_lossy(),
         "policy_hash": policy_hash()?,
     });
-    save_json(&state_dir(repo)?.join("github-surface.json"), &surface)?;
+    let state = ensure_state_dir(repo)?;
+    save_json(&state.join("github-surface.json"), &surface)?;
     let report_path = write_report(repo, &result)?;
     result["report_path"] = Value::String(report_path);
-    save_json(&state_dir(repo)?.join("audit.json"), &result)?;
+    save_json(&state.join("audit.json"), &result)?;
     Ok(result)
 }
 
@@ -1160,6 +1279,7 @@ pub fn review(repo: &Path, decision: ReviewDecision, report_path: &Path) -> Resu
             "Resolve all automated findings before marking the review ready.",
         ));
     }
+    let state = ensure_state_dir(repo)?;
     let dest = state.join("review.html");
     fs::write(&dest, &report_text)?;
     let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o600));
@@ -1192,13 +1312,16 @@ pub fn approve_binary(repo: &Path, files: &[PathBuf], note: &str) -> Result<Appr
         };
         let posix = rel.to_string_lossy().replace('\\', "/");
         let blob = git(repo, &["show", &format!(":{posix}")])?;
-        records.insert(
-            sha256_hex(&blob),
-            json!({"path": posix, "note": note}),
-        );
+        records.insert(sha256_hex(&blob), json!({"path": posix, "note": note}));
     }
-    save_json(&state_file, &records)?;
-    println!("Recorded content review for {} exact staged file(s).", files.len());
+    save_json(
+        &ensure_state_dir(repo)?.join("binary-reviews.json"),
+        &records,
+    )?;
+    println!(
+        "Recorded content review for {} exact staged file(s).",
+        files.len()
+    );
     Ok(ApprovalKind::BinaryReview)
 }
 
@@ -1220,7 +1343,8 @@ pub fn approve_finding(repo: &Path, fingerprint: &str, note: &str) -> Result<App
             "--full-history".to_string(),
             "-m".to_string(),
         ];
-        let (_, identities) = author_findings(repo, &default_opts, &scoped_policy(Some(repo), None)?)?;
+        let (_, identities) =
+            author_findings(repo, &default_opts, &scoped_policy(Some(repo), None)?)?;
         let Some(identity) = identities.get(fingerprint) else {
             return Err(GuardError::new(
                 "Select a current author-name finding from the audit and give the review reason.",
@@ -1237,8 +1361,13 @@ pub fn approve_finding(repo: &Path, fingerprint: &str, note: &str) -> Result<App
             fingerprint.to_string(),
             json!({"identity": identity, "note": note}),
         );
-        save_json(&state.join("author-approvals.json"), &records)?;
-        println!("Recorded approval for this exact Git author name and email. Run the audit again.");
+        save_json(
+            &ensure_state_dir(repo)?.join("author-approvals.json"),
+            &records,
+        )?;
+        println!(
+            "Recorded approval for this exact Git author name and email. Run the audit again."
+        );
         return Ok(ApprovalKind::AuthorApproval);
     }
 
@@ -1263,12 +1392,20 @@ pub fn approve_finding(repo: &Path, fingerprint: &str, note: &str) -> Result<App
         fingerprint.to_string(),
         json!({"rule": item.rule, "path": item.path, "note": note}),
     );
-    save_json(&state.join("scanner-exceptions.json"), &records)?;
+    save_json(
+        &ensure_state_dir(repo)?.join("scanner-exceptions.json"),
+        &records,
+    )?;
     println!("Recorded an exception for that exact value, rule and source. Run the audit again.");
     Ok(ApprovalKind::ScannerException)
 }
 
-pub fn publish(repo: &Path, confirm: Option<&str>, promote: bool, archive: Option<&Path>) -> Result<()> {
+pub fn publish(
+    repo: &Path,
+    confirm: Option<&str>,
+    promote: bool,
+    archive: Option<&Path>,
+) -> Result<()> {
     let confirm = confirm.filter(|s| !s.is_empty()).ok_or_else(|| {
         GuardError::new("Use --confirm OWNER/REPO only when the user requests this public release.")
     })?;
@@ -1350,9 +1487,7 @@ pub fn publish(repo: &Path, confirm: Option<&str>, promote: bool, archive: Optio
     )?;
     let actual = gh_json(repo, &format!("repos/{confirm}"), false)?;
     if actual["private"].as_bool() != Some(false) {
-        return Err(GuardError::new(
-            "GitHub did not confirm public visibility.",
-        ));
+        return Err(GuardError::new("GitHub did not confirm public visibility."));
     }
     let payload = serde_json::to_vec(&json!({
         "security_and_analysis": {
@@ -1419,11 +1554,13 @@ fn resolve_promote_plan(repo: &Path, archive: Option<&Path>) -> Result<(PathBuf,
             "--promote requires a clean checkout inside <repo>/.worktrees/<name>.",
         ));
     }
-    let orig_repo = worktrees_dir.parent().ok_or_else(|| {
-        GuardError::new("Cannot resolve original repository above .worktrees.")
-    })?;
+    let orig_repo = worktrees_dir
+        .parent()
+        .ok_or_else(|| GuardError::new("Cannot resolve original repository above .worktrees."))?;
     if !orig_repo.is_dir() {
-        return Err(GuardError::new("Original repository above .worktrees does not exist."));
+        return Err(GuardError::new(
+            "Original repository above .worktrees does not exist.",
+        ));
     }
     let orig_name = orig_repo
         .file_name()
@@ -1483,7 +1620,7 @@ fn promote_checkout(repo: &Path, orig_repo: &Path, archive_dest: &Path) -> Resul
         )));
     }
 
-    let new_state = state_dir(orig_repo)?;
+    let mut new_state_opt: Option<PathBuf> = None;
     for file in [
         "binary-reviews.json",
         "scanner-exceptions.json",
@@ -1492,6 +1629,10 @@ fn promote_checkout(repo: &Path, orig_repo: &Path, archive_dest: &Path) -> Resul
     ] {
         let src = old_state.join(file);
         if src.is_file() {
+            let new_state = match new_state_opt {
+                Some(ref dir) => dir,
+                None => new_state_opt.insert(ensure_state_dir(orig_repo)?),
+            };
             let dst = new_state.join(file);
             fs::copy(&src, &dst)?;
             let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o600));
@@ -1502,6 +1643,8 @@ fn promote_checkout(repo: &Path, orig_repo: &Path, archive_dest: &Path) -> Resul
     track_default_branch(orig_repo);
     carry_land_state(archive_dest, orig_repo)?;
     if orig_repo.join(".land").is_dir() {
+        let mut land_env: BTreeMap<String, String> = env::vars().collect();
+        land_env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
         let _ = run(
             &[
                 "land".to_string(),
@@ -1513,7 +1656,7 @@ fn promote_checkout(repo: &Path, orig_repo: &Path, archive_dest: &Path) -> Resul
             Some(orig_repo),
             None,
             &[0],
-            None,
+            Some(&land_env),
         );
     }
     let _ = prepare(orig_repo, false, None)?;
@@ -1567,12 +1710,26 @@ fn carry_land_state(archive: &Path, promoted: &Path) -> Result<()> {
 
 /// A clean-history checkout starts with no upstream; point the current branch at origin.
 fn track_default_branch(repo: &Path) {
-    let quiet = |args: &[&str]| git_allowed(repo, args, &[0, 1, 128]).unwrap_or_default();
+    let mut git_env: BTreeMap<String, String> = env::vars().collect();
+    git_env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
+    let quiet = |args: &[&str]| {
+        let mut full = Vec::with_capacity(args.len() + 1);
+        full.push("git".to_string());
+        full.extend(args.iter().map(|s| (*s).to_string()));
+        run(&full, Some(repo), None, &[0, 1, 128], Some(&git_env))
+            .map(|o| o.stdout)
+            .unwrap_or_default()
+    };
     let _ = quiet(&["fetch", "--quiet", "origin"]);
     let head = quiet(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
     let branch = String::from_utf8_lossy(&head).trim().to_string();
     if !branch.is_empty() {
-        let _ = quiet(&["branch", "--set-upstream-to", &format!("origin/{branch}"), &branch]);
+        let _ = quiet(&[
+            "branch",
+            "--set-upstream-to",
+            &format!("origin/{branch}"),
+            &branch,
+        ]);
     }
 }
 
@@ -1625,16 +1782,32 @@ pub fn file_history(
     let mut upstream_objects: HashSet<String> = HashSet::new();
 
     match (
-        read(&["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{commit}}")], &[0]),
-        read(&["rev-parse", "--verify", "--end-of-options", &format!("{upstream}^{{commit}}")], &[0]),
+        read(
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{revision}^{{commit}}"),
+            ],
+            &[0],
+        ),
+        read(
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{upstream}^{{commit}}"),
+            ],
+            &[0],
+        ),
     ) {
         (Ok(s_bytes), Ok(u_bytes)) => {
             source_sha = String::from_utf8_lossy(&s_bytes).trim().to_string();
             upstream_sha = String::from_utf8_lossy(&u_bytes).trim().to_string();
             rev_val = Value::String(source_sha.clone());
             up_val = Value::String(upstream_sha.clone());
-            let grafts_raw = read(&["rev-parse", "--git-path", "info/grafts"], &[0])
-                .unwrap_or_default();
+            let grafts_raw =
+                read(&["rev-parse", "--git-path", "info/grafts"], &[0]).unwrap_or_default();
             let grafts_p = PathBuf::from(String::from_utf8_lossy(&grafts_raw).trim());
             let grafts = if grafts_p.is_absolute() {
                 grafts_p
@@ -1646,11 +1819,10 @@ pub fn file_history(
             )
             .trim()
                 == "true";
-            let has_replace = !String::from_utf8_lossy(
-                &read(&["replace", "--list"], &[0]).unwrap_or_default(),
-            )
-            .trim()
-            .is_empty();
+            let has_replace =
+                !String::from_utf8_lossy(&read(&["replace", "--list"], &[0]).unwrap_or_default())
+                    .trim()
+                    .is_empty();
             let has_merge_base = !String::from_utf8_lossy(
                 &read(&["merge-base", &source_sha, &upstream_sha], &[0, 1]).unwrap_or_default(),
             )
@@ -1658,7 +1830,10 @@ pub fn file_history(
             .is_empty();
             if is_shallow || has_replace || grafts.exists() || !has_merge_base {
                 incomplete = true;
-            } else if let Ok(objs) = read(&["rev-list", "--objects", "--no-object-names", &upstream_sha], &[0]) {
+            } else if let Ok(objs) = read(
+                &["rev-list", "--objects", "--no-object-names", &upstream_sha],
+                &[0],
+            ) {
                 for line in String::from_utf8_lossy(&objs).lines() {
                     upstream_objects.insert(line.to_string());
                 }
@@ -1749,7 +1924,8 @@ pub fn file_history(
                     .filter(|e| e["status"].as_str() == Some("A"))
                     .collect();
                 if additions.len() != 1 {
-                    reason = Some("No single recorded first addition. Review the history manually.");
+                    reason =
+                        Some("No single recorded first addition. Review the history manually.");
                 } else {
                     let add_commit = additions[0]["commit"].as_str().unwrap_or("");
                     let add_path = additions[0]["path"].as_str().unwrap_or("");
@@ -1758,7 +1934,9 @@ pub fn file_history(
                         .map(|b| String::from_utf8_lossy(&b).split_whitespace().count() >= 2)
                         .unwrap_or(false);
                     if !parents_ok {
-                        reason = Some("The first recorded addition is a root commit; earlier origin is unknown.");
+                        reason = Some(
+                            "The first recorded addition is a root commit; earlier origin is unknown.",
+                        );
                     } else if let Ok(blob_b) = read(
                         &["rev-parse", "--verify", &format!("{add_commit}:{add_path}")],
                         &[0],

@@ -1,10 +1,11 @@
-use crate::process::{config_dir, git_allowed, github_name};
+use crate::process::{cached_regex, config_dir, git_allowed, github_name};
 use crate::types::{Finding, GuardError, Result};
 use fancy_regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub const SENSITIVE_DIRS: &[&str] = &[
     ".worktrees",
@@ -75,7 +76,11 @@ pub fn scoped_policy(repo: Option<&Path>, target: Option<&str>) -> Result<Policy
     } else if let Some(r) = repo {
         // The planned public name (`init --target`) wins over origin: a repository can
         // be staged under a temporary name and renamed to its planned name later.
-        let raw = git_allowed(r, &["config", "--get", "repoGuard.publicRepository"], &[0, 1])?;
+        let raw = git_allowed(
+            r,
+            &["config", "--get", "repoGuard.publicRepository"],
+            &[0, 1],
+        )?;
         let planned = String::from_utf8_lossy(&raw).trim().to_string();
         let current = github_name(r).ok();
         if planned.is_empty() {
@@ -95,8 +100,10 @@ pub fn scoped_policy(repo: Option<&Path>, target: Option<&str>) -> Result<Policy
             }
         }
         if !allowed.is_empty() {
-            cfg.private_terms.retain(|t| !allowed.contains(&t.to_lowercase()));
-            cfg.private_words.retain(|t| !allowed.contains(&t.to_lowercase()));
+            cfg.private_terms
+                .retain(|t| !allowed.contains(&t.to_lowercase()));
+            cfg.private_words
+                .retain(|t| !allowed.contains(&t.to_lowercase()));
         }
     }
     Ok(cfg)
@@ -107,7 +114,21 @@ fn regex_escape(s: &str) -> String {
     for ch in s.chars() {
         if matches!(
             ch,
-            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' | '#' | '-'
+            '\\' | '.'
+                | '+'
+                | '*'
+                | '?'
+                | '('
+                | ')'
+                | '|'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '^'
+                | '$'
+                | '#'
+                | '-'
         ) {
             out.push('\\');
         }
@@ -116,6 +137,7 @@ fn regex_escape(s: &str) -> String {
     out
 }
 
+#[derive(Debug)]
 pub struct PrivacyScanner {
     rules: Vec<(&'static str, Regex)>,
     /// `github.com/owner/name` forms of the planned and current repository names.
@@ -145,8 +167,10 @@ impl PrivacyScanner {
                 .map(|t| regex_escape(t))
                 .collect::<Vec<_>>()
                 .join("|");
-            let re = Regex::new(&format!(r"(?i)(?<![A-Za-z0-9])(?:{joined})(?-i:(?![a-z0-9]))"))
-                .map_err(|e| GuardError::new(format!("Invalid private_words regex: {e}")))?;
+            let re = Regex::new(&format!(
+                r"(?i)(?<![A-Za-z0-9])(?:{joined})(?-i:(?![a-z0-9]))"
+            ))
+            .map_err(|e| GuardError::new(format!("Invalid private_words regex: {e}")))?;
             rules.push(("private-name", re));
         }
         if !config.private_domains.is_empty() {
@@ -157,13 +181,16 @@ impl PrivacyScanner {
                 .map(|t| regex_escape(t))
                 .collect::<Vec<_>>()
                 .join("|");
-            let re = Regex::new(&format!(r"(?i)(?<![A-Za-z0-9_-])(?:{joined})(?![A-Za-z0-9-])"))
-                .map_err(|e| GuardError::new(format!("Invalid private_domains regex: {e}")))?;
+            let re = Regex::new(&format!(
+                r"(?i)(?<![A-Za-z0-9_-])(?:{joined})(?![A-Za-z0-9-])"
+            ))
+            .map_err(|e| GuardError::new(format!("Invalid private_domains regex: {e}")))?;
             rules.push(("private-domain", re));
         }
         rules.push((
             "private-domain",
-            Regex::new(TAILSCALE_URL_PATTERN).expect("valid tailscale regex"),
+            Regex::new(TAILSCALE_URL_PATTERN)
+                .map_err(|e| GuardError::new(format!("Invalid tailscale regex: {e}")))?,
         ));
         if !config.private_emails.is_empty() {
             let mut emails = config.private_emails.clone();
@@ -191,13 +218,15 @@ impl PrivacyScanner {
             } else {
                 format!("(?i){pat}")
             };
-            let re = Regex::new(&pattern)
-                .map_err(|e| GuardError::new(format!("Invalid personal_path_patterns regex: {e}")))?;
+            let re = Regex::new(&pattern).map_err(|e| {
+                GuardError::new(format!("Invalid personal_path_patterns regex: {e}"))
+            })?;
             rules.push(("personal-path", re));
         }
         rules.push((
             "worktree-path",
-            Regex::new(WORKTREE_PATH_PATTERN).expect("valid worktree regex"),
+            Regex::new(WORKTREE_PATH_PATTERN)
+                .map_err(|e| GuardError::new(format!("Invalid worktree regex: {e}")))?,
         ));
 
         let own_repos = [&config.public_repository, &config.current_repository]
@@ -252,9 +281,11 @@ pub fn privacy(text: &str, path: &str, config: &Policy) -> Result<Vec<Finding>> 
 }
 
 pub fn privacy_history(text: &str, config: &Policy) -> Result<Vec<Finding>> {
+    static GUARD_COMMIT_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static HUNK_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
     let scanner = PrivacyScanner::compile(config)?;
-    let guard_commit_re = Regex::new(r"^guard-commit:([0-9a-f]{40,64})$").expect("valid regex");
-    let hunk_re = Regex::new(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@").expect("valid regex");
+    let guard_commit_re = cached_regex(&GUARD_COMMIT_RE, r"^guard-commit:([0-9a-f]{40,64})$")?;
+    let hunk_re = cached_regex(&HUNK_RE, r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")?;
 
     let mut output = Vec::new();
     let mut commit = String::new();
@@ -287,26 +318,53 @@ pub fn privacy_history(text: &str, config: &Policy) -> Result<Vec<Finding>> {
 
     for line in text.lines() {
         if line.starts_with("guard-commit:") && guard_commit_re.is_match(line).unwrap_or(false) {
-            flush(&mut chunk_lines, &mut chunk_numbers, &path, &commit, &mut output);
-            commit = line.split_once(':').map(|(_, c)| c.to_string()).unwrap_or_default();
+            flush(
+                &mut chunk_lines,
+                &mut chunk_numbers,
+                &path,
+                &commit,
+                &mut output,
+            );
+            commit = line
+                .split_once(':')
+                .map(|(_, c)| c.to_string())
+                .unwrap_or_default();
             path = "commit message".to_string();
             in_diff = false;
             continue;
         }
         if line.starts_with("diff --git ") {
-            flush(&mut chunk_lines, &mut chunk_numbers, &path, &commit, &mut output);
+            flush(
+                &mut chunk_lines,
+                &mut chunk_numbers,
+                &path,
+                &commit,
+                &mut output,
+            );
             in_diff = true;
             _old_line = 0;
             new_line = 0;
             continue;
         }
         if let Some(rest) = line.strip_prefix("--- a/") {
-            flush(&mut chunk_lines, &mut chunk_numbers, &path, &commit, &mut output);
+            flush(
+                &mut chunk_lines,
+                &mut chunk_numbers,
+                &path,
+                &commit,
+                &mut output,
+            );
             path = rest.to_string();
             continue;
         }
         if let Some(rest) = line.strip_prefix("+++ b/") {
-            flush(&mut chunk_lines, &mut chunk_numbers, &path, &commit, &mut output);
+            flush(
+                &mut chunk_lines,
+                &mut chunk_numbers,
+                &path,
+                &commit,
+                &mut output,
+            );
             path = rest.to_string();
             for mut item in scanner.scan(&path, "Git path") {
                 item.commit = commit.clone();
@@ -315,11 +373,18 @@ pub fn privacy_history(text: &str, config: &Policy) -> Result<Vec<Finding>> {
             continue;
         }
         if line.starts_with("@@ ")
-            && let Ok(Some(caps)) = hunk_re.captures(line) {
-                _old_line = caps.get(1).unwrap().as_str().parse().unwrap_or(0);
-                new_line = caps.get(2).unwrap().as_str().parse().unwrap_or(0);
-                continue;
-            }
+            && let Ok(Some(caps)) = hunk_re.captures(line)
+        {
+            _old_line = caps
+                .get(1)
+                .and_then(|m| m.as_str().parse().ok())
+                .unwrap_or(0);
+            new_line = caps
+                .get(2)
+                .and_then(|m| m.as_str().parse().ok())
+                .unwrap_or(0);
+            continue;
+        }
         let number: usize;
         let content: &str;
         if in_diff {
@@ -345,7 +410,13 @@ pub fn privacy_history(text: &str, config: &Policy) -> Result<Vec<Finding>> {
         chunk_lines.push(content.to_string());
         chunk_numbers.push(number);
     }
-    flush(&mut chunk_lines, &mut chunk_numbers, &path, &commit, &mut output);
+    flush(
+        &mut chunk_lines,
+        &mut chunk_numbers,
+        &path,
+        &commit,
+        &mut output,
+    );
     Ok(output)
 }
 
@@ -386,9 +457,14 @@ pub fn sensitive_name(name: &str, ignored_dirs: &[&str]) -> bool {
     {
         return true;
     }
-    let key_re = Regex::new(
-        r"^(?:id_(?:rsa|ed25519|ecdsa)|.*(?:private[-_]?key|credentials)\.(?:pem|key|json)|.*\.(?:p12|pfx))$",
-    )
-    .expect("valid regex");
-    key_re.is_match(leaf).unwrap_or(false)
+    static KEY_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    KEY_RE
+        .get_or_init(|| {
+            Regex::new(
+                r"^(?:id_(?:rsa|ed25519|ecdsa)|.*(?:private[-_]?key|credentials)\.(?:pem|key|json)|.*\.(?:p12|pfx))$",
+            )
+            .ok()
+        })
+        .as_ref()
+        .is_some_and(|re| re.is_match(leaf).unwrap_or(false))
 }

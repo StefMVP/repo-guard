@@ -1,5 +1,6 @@
 //! Real compiled-binary integration tests for core repo-guard checks, approvals, history, and previews.
 //! Zero mocks: spawns the compiled Rust binary against real temp Git repositories.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -90,10 +91,18 @@ impl Harness {
     }
 
     fn commit(&self, repo: &Path, msg: &str) {
-        self.git(repo, &["-c", "core.hooksPath=/dev/null", "commit", "-qm", msg]);
+        self.git(
+            repo,
+            &["-c", "core.hooksPath=/dev/null", "commit", "-qm", msg],
+        );
     }
 
-    fn run_rust(&self, args: &[&str], stdin_data: Option<&[u8]>, extra_env: &[(&str, &str)]) -> Output {
+    fn run_rust(
+        &self,
+        args: &[&str],
+        stdin_data: Option<&[u8]>,
+        extra_env: &[(&str, &str)],
+    ) -> Output {
         let mut cmd = Command::new(&self.rust_bin);
         cmd.args(args)
             .env("REPO_GUARD_CONFIG", &self.config_dir)
@@ -128,7 +137,9 @@ fn finding_tuples(stdout: &[u8]) -> BTreeSet<(String, String, u64, String, Optio
                 item["path"].as_str().unwrap_or("").to_string(),
                 item["line"].as_u64().unwrap_or(0),
                 item["commit"].as_str().unwrap_or("").to_string(),
-                item.get("fingerprint").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                item.get("fingerprint")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
             )
         })
         .collect()
@@ -180,7 +191,10 @@ fn staged_credentials_privacy_paths_binaries_and_approvals() {
         "sensitive-filename",
         "binary-review",
     ] {
-        assert!(rules.contains(expected), "missing rule {expected}; got {rules:?}");
+        assert!(
+            rules.contains(expected),
+            "missing rule {expected}; got {rules:?}"
+        );
     }
     let cred_fp = findings
         .iter()
@@ -188,7 +202,14 @@ fn staged_credentials_privacy_paths_binaries_and_approvals() {
         .and_then(|(_, _, _, _, fp)| fp.clone())
         .expect("github credential finding with fingerprint");
 
-    let bin_args = ["approve-binary", "--repo", &repo_s, "blob.bin", "--note", "reviewed"];
+    let bin_args = [
+        "approve-binary",
+        "--repo",
+        &repo_s,
+        "blob.bin",
+        "--note",
+        "reviewed",
+    ];
     assert_eq!(h.run_rust(&bin_args, None, &[]).status.code(), Some(0));
 
     let fp_args = [
@@ -231,8 +252,14 @@ fn history_leaks_and_prepare_public_local_only() {
         .into_iter()
         .map(|(r, _, _, _, _)| r)
         .collect();
-    assert!(rules.contains("private-email"), "expected private-email; got {rules:?}");
-    assert!(rules.contains("private-name"), "expected private-name; got {rules:?}");
+    assert!(
+        rules.contains("private-email"),
+        "expected private-email; got {rules:?}"
+    );
+    assert!(
+        rules.contains("private-name"),
+        "expected private-name; got {rules:?}"
+    );
 
     let prep_args = [
         "prepare-public",
@@ -255,11 +282,29 @@ fn check_text_file_history_and_readme_preview() {
     let h = Harness::new();
 
     let sample = b"Northwind product at https://github.com/example-owner/northwind-app\n";
-    let ct_blocked = ["check-text", "--profile", "candidate", "--target", "example-owner/other"];
-    assert_eq!(h.run_rust(&ct_blocked, Some(sample), &[]).status.code(), Some(1));
+    let ct_blocked = [
+        "check-text",
+        "--profile",
+        "candidate",
+        "--target",
+        "example-owner/other",
+    ];
+    assert_eq!(
+        h.run_rust(&ct_blocked, Some(sample), &[]).status.code(),
+        Some(1)
+    );
 
-    let ct_allowed = ["check-text", "--profile", "candidate", "--target", "example-owner/northwind-app"];
-    assert_eq!(h.run_rust(&ct_allowed, Some(sample), &[]).status.code(), Some(0));
+    let ct_allowed = [
+        "check-text",
+        "--profile",
+        "candidate",
+        "--target",
+        "example-owner/northwind-app",
+    ];
+    assert_eq!(
+        h.run_rust(&ct_allowed, Some(sample), &[]).status.code(),
+        Some(0)
+    );
 
     let repo = h.make_repo("fh-corpus", "candidate");
     h.stage(&repo, "LICENSE", b"MIT\n");
@@ -271,13 +316,28 @@ fn check_text_file_history_and_readme_preview() {
     h.commit(&repo, "Add fork");
 
     let repo_s = repo.to_string_lossy().to_string();
-    let fh_args = ["file-history", "--repo", &repo_s, "--upstream", "upstream", "fork.py"];
+    let fh_args = [
+        "file-history",
+        "--repo",
+        &repo_s,
+        "--upstream",
+        "upstream",
+        "fork.py",
+    ];
     let r_fh = h.run_rust(&fh_args, None, &[]);
     assert_eq!(r_fh.status.code(), Some(0));
     let r_val: Value = serde_json::from_slice(&r_fh.stdout).unwrap();
     assert!(r_val.get("commits").is_some() || r_val.is_object());
 
-    h.git(&repo, &["remote", "add", "origin", "https://github.com/example-owner/demo.git"]);
+    h.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example-owner/demo.git",
+        ],
+    );
     h.stage(&repo, "docs/hero-light.png", b"PNGDATA-LIGHT");
     h.stage(&repo, "docs/hero-dark.png", b"PNGDATA-DARK");
     h.stage(&repo, "README.md", b"# Demo\n");
@@ -296,7 +356,13 @@ fn check_text_file_history_and_readme_preview() {
 
     let out_rust = h._tmp.path().join("preview-rust.html");
     let r_prev = h.run_rust(
-        &["readme-preview", "--repo", &repo_s, "--output", &out_rust.to_string_lossy()],
+        &[
+            "readme-preview",
+            "--repo",
+            &repo_s,
+            "--output",
+            &out_rust.to_string_lossy(),
+        ],
         None,
         &[("REPO_GUARD_GH", &fake_gh_s)],
     );
@@ -325,7 +391,18 @@ fn pre_push_private_raw_url_uses_remotes_exclusion_without_weakening_new_or_cand
     let legacy_blob = vec![0u8; 1_100_000];
     h.stage(&repo, "legacy.bin", &legacy_blob);
     h.commit(&repo, "Legacy import");
-    h.git(&repo, &["-c", "core.hooksPath=/dev/null", "push", "-q", "-u", "origin", "main"]);
+    h.git(
+        &repo,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "push",
+            "-q",
+            "-u",
+            "origin",
+            "main",
+        ],
+    );
     let pushed_sha = h.git(&repo, &["rev-parse", "HEAD"]);
     let zero_sha = "0".repeat(40);
     let repo_s = repo.to_string_lossy().to_string();
@@ -347,7 +424,11 @@ fn pre_push_private_raw_url_uses_remotes_exclusion_without_weakening_new_or_cand
 
     // 2. Private repo pushing a NEW unpushed commit with a secret to the raw URL must STILL FAIL
     let fake_token = format!("ghp_{}", "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2");
-    h.stage(&repo, "new_secret.py", format!("TOKEN = \"{fake_token}\"\n").as_bytes());
+    h.stage(
+        &repo,
+        "new_secret.py",
+        format!("TOKEN = \"{fake_token}\"\n").as_bytes(),
+    );
     h.commit(&repo, "Unpushed secret");
     let new_sha = h.git(&repo, &["rev-parse", "HEAD"]);
     let new_stdin = format!("refs/heads/main {new_sha} refs/jobs/j2 {zero_sha}\n");

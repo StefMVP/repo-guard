@@ -1,7 +1,7 @@
 use crate::types::{GuardError, Profile, Result};
 use fancy_regex::Regex;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
@@ -10,6 +10,7 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 
 pub const BETTERLEAKS_VERSION: &str = "1.9.0";
 
@@ -21,9 +22,10 @@ pub fn home_dir() -> PathBuf {
 
 pub fn repo_guard_root() -> PathBuf {
     if let Ok(root) = env::var("REPO_GUARD_ROOT")
-        && !root.is_empty() {
-            return PathBuf::from(root);
-        }
+        && !root.is_empty()
+    {
+        return PathBuf::from(root);
+    }
     if let Ok(exe) = env::current_exe() {
         let canonical = exe.canonicalize().unwrap_or(exe);
         for ancestor in canonical.ancestors() {
@@ -40,9 +42,10 @@ pub fn repo_guard_root() -> PathBuf {
 
 pub fn cli_path() -> PathBuf {
     if let Ok(cli) = env::var("REPO_GUARD_CLI")
-        && !cli.is_empty() {
-            return PathBuf::from(cli);
-        }
+        && !cli.is_empty()
+    {
+        return PathBuf::from(cli);
+    }
     let root = repo_guard_root();
     let wrapper = root.join("bin/repo-guard");
     if wrapper.is_file() {
@@ -65,9 +68,10 @@ pub fn shim_path() -> PathBuf {
 
 pub fn config_dir() -> PathBuf {
     if let Ok(cfg) = env::var("REPO_GUARD_CONFIG")
-        && !cfg.is_empty() {
-            return PathBuf::from(cfg);
-        }
+        && !cfg.is_empty()
+    {
+        return PathBuf::from(cfg);
+    }
     let xdg = env::var("XDG_CONFIG_HOME")
         .ok()
         .filter(|v| !v.is_empty())
@@ -105,7 +109,9 @@ pub fn run(
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or(&args[0]);
-        GuardError::new(format!("{name} failed to start. No scan result was accepted."))
+        GuardError::new(format!(
+            "{name} failed to start. No scan result was accepted."
+        ))
     })?;
     let output = std::thread::scope(|s| -> std::io::Result<Output> {
         let writer = data.and_then(|input| {
@@ -174,10 +180,35 @@ pub fn state_dir(repo: &Path) -> Result<PathBuf> {
     let mut hasher = Sha256::new();
     hasher.update(identity.as_bytes());
     let digest = hex::encode(hasher.finalize());
-    let dir = base.join(&digest[..20]);
+    Ok(base.join(&digest[..20]))
+}
+
+pub fn ensure_state_dir(repo: &Path) -> Result<PathBuf> {
+    let dir = state_dir(repo)?;
     fs::create_dir_all(&dir)?;
     let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     Ok(dir)
+}
+
+pub fn which_bin(name: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() && is_executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn cached_regex<'a>(
+    slot: &'a OnceLock<std::result::Result<Regex, String>>,
+    pattern: &str,
+) -> Result<&'a Regex> {
+    match slot.get_or_init(|| Regex::new(pattern).map_err(|err| err.to_string())) {
+        Ok(re) => Ok(re),
+        Err(err) => Err(GuardError::new(format!("Invalid regex pattern: {err}"))),
+    }
 }
 
 pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -226,9 +257,10 @@ pub fn policy_hash() -> Result<String> {
         }
     }
     if let Ok(exe) = env::current_exe()
-        && let Ok(bytes) = fs::read(&exe) {
-            hasher.update(bytes);
-        }
+        && let Ok(bytes) = fs::read(&exe)
+    {
+        hasher.update(bytes);
+    }
     let root = repo_guard_root();
     let skill = skill_dir();
     if skill.is_dir() {
@@ -289,7 +321,8 @@ pub fn require_git_hooks(repo: Option<&Path>) -> Result<()> {
     )?
     .stdout;
     let text = String::from_utf8_lossy(&out);
-    let re = Regex::new(r"(\d+)\.(\d+)").expect("valid regex");
+    static GIT_VER_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let re = cached_regex(&GIT_VER_RE, r"(\d+)\.(\d+)")?;
     let valid = re
         .captures(&text)
         .ok()
@@ -309,18 +342,20 @@ pub fn require_git_hooks(repo: Option<&Path>) -> Result<()> {
 }
 
 pub fn github_name(repo: &Path) -> Result<String> {
+    static GITHUB_REMOTE_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
     let out = git(repo, &["remote", "get-url", "origin"])?;
     let remote = String::from_utf8_lossy(&out).trim().to_string();
-    let re = Regex::new(
+    let re = cached_regex(
+        &GITHUB_REMOTE_RE,
         r"^(?:https://github\.com/|git@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?$",
-    )
-    .expect("valid regex");
-    let caps = re
-        .captures(&remote)
-        .ok()
-        .flatten()
-        .ok_or_else(|| GuardError::new("origin must be a GitHub repository URL without credentials."))?;
-    Ok(caps.get(1).unwrap().as_str().to_string())
+    )?;
+    let caps = re.captures(&remote).ok().flatten().ok_or_else(|| {
+        GuardError::new("origin must be a GitHub repository URL without credentials.")
+    })?;
+    let name = caps.get(1).ok_or_else(|| {
+        GuardError::new("origin must be a GitHub repository URL without credentials.")
+    })?;
+    Ok(name.as_str().to_string())
 }
 
 pub fn gh_json(repo: &Path, endpoint: &str, pages: bool) -> Result<serde_json::Value> {
@@ -335,9 +370,10 @@ pub fn gh_json(repo: &Path, endpoint: &str, pages: bool) -> Result<serde_json::V
 
 pub fn real_gh() -> Result<String> {
     if let Ok(gh) = env::var("REPO_GUARD_GH")
-        && !gh.is_empty() {
-            return Ok(gh);
-        }
+        && !gh.is_empty()
+    {
+        return Ok(gh);
+    }
     let shim_real = shim_path().canonicalize().ok();
     let actions_real = home_dir()
         .join("Work/agent_config/shims/gh")
@@ -392,12 +428,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn run_streams_large_stdin_and_stdout_without_pipe_deadlock() {
+    fn run_streams_large_stdin_and_stdout_without_pipe_deadlock() -> Result<()> {
         // 256 KiB exceeds the 64 KiB Linux pipe buffer by 4x on both stdin and stdout.
         let payload: Vec<u8> = (0..262_144).map(|i| b'a' + (i % 26) as u8).collect();
-        let out = run(&["cat".to_string()], None, Some(&payload), &[0], None)
-            .expect("cat should echo 256 KiB without deadlocking");
+        let out = run(&["cat".to_string()], None, Some(&payload), &[0], None)?;
         assert_eq!(out.stdout.len(), payload.len());
         assert_eq!(out.stdout, payload);
+        Ok(())
     }
 }

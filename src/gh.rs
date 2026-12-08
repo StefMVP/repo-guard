@@ -1,6 +1,8 @@
 use crate::check::{check_texts, emit};
 use crate::policy::scoped_policy;
-use crate::process::{github_name, real_gh, repo_profile, repo_root, run, shell_quote};
+use crate::process::{
+    cached_regex, github_name, real_gh, repo_profile, repo_root, run, shell_quote,
+};
 use crate::types::{GuardError, Profile, Result};
 use fancy_regex::Regex;
 use std::collections::{BTreeMap, HashSet};
@@ -10,6 +12,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use tempfile::Builder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +29,7 @@ pub enum Visibility {
     Private,
 }
 
+#[derive(Debug)]
 pub struct GhPost {
     pub is_gist: bool,
     pub target: Option<String>,
@@ -105,7 +109,11 @@ pub fn gh_posts(argv: &[String]) -> Option<GhPost> {
     if argv.len() < 2 {
         return None;
     }
-    let sub = if argv[1] == "new" { "create" } else { argv[1].as_str() };
+    let sub = if argv[1] == "new" {
+        "create"
+    } else {
+        argv[1].as_str()
+    };
     let command = format!("{} {sub}", argv[0]);
     let flags = gh_post_flags(&command)?;
     let flag_kind = |name: &str| flags.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
@@ -179,7 +187,11 @@ pub fn gh_posts(argv: &[String]) -> Option<GhPost> {
         texts,
         files,
         visibility,
-        positional: if command == "gist create" { positional } else { Vec::new() },
+        positional: if command == "gist create" {
+            positional
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -212,7 +224,11 @@ pub fn is_binary(data: &[u8]) -> bool {
 }
 
 pub fn linked_gists(contents: &[(String, Vec<u8>)], gh: &str) -> Result<Vec<(String, Vec<u8>)>> {
-    let re = Regex::new(r"gist\.github(?:usercontent)?\.com/[\w-]+/([0-9a-f]{20,})").expect("valid regex");
+    static GIST_URL_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let re = cached_regex(
+        &GIST_URL_RE,
+        r"gist\.github(?:usercontent)?\.com/[\w-]+/([0-9a-f]{20,})",
+    )?;
     let mut seen = HashSet::new();
     let mut gists = Vec::new();
     for (_, data) in contents {
@@ -252,15 +268,18 @@ fn post_profile(target: Option<String>, gh: &str) -> (Profile, Option<String>) {
     let mut resolved_target = target;
     if let Ok(cwd) = env::current_dir()
         && let Ok(root) = repo_root(&cwd)
-            && let Ok(local) = github_name(&root) {
-                let t = resolved_target.clone().unwrap_or_else(|| local.clone());
-                resolved_target = Some(t.clone());
-                if local.eq_ignore_ascii_case(&t)
-                    && repo_profile(&root).map(|p| p.is_candidate()).unwrap_or(false)
-                {
-                    return (Profile::Candidate, Some(t));
-                }
-            }
+        && let Ok(local) = github_name(&root)
+    {
+        let t = resolved_target.clone().unwrap_or_else(|| local.clone());
+        resolved_target = Some(t.clone());
+        if local.eq_ignore_ascii_case(&t)
+            && repo_profile(&root)
+                .map(|p| p.is_candidate())
+                .unwrap_or(false)
+        {
+            return (Profile::Candidate, Some(t));
+        }
+    }
     let Some(t) = resolved_target else {
         return (Profile::Candidate, None);
     };
@@ -322,13 +341,18 @@ fn gist_with_binaries(
 
     let mut child = Command::new(gh)
         .args(&command)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::inherit() })
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
         .stdout(Stdio::piped())
         .spawn()?;
     if let Some(bytes) = stdin
-        && let Some(mut s) = child.stdin.take() {
-            let _ = s.write_all(bytes);
-        }
+        && let Some(mut s) = child.stdin.take()
+    {
+        let _ = s.write_all(bytes);
+    }
     let created = child.wait_with_output()?;
     if !created.status.success() {
         return Ok(created.status.code().unwrap_or(1));
@@ -336,7 +360,8 @@ fn gist_with_binaries(
     let stdout_str = String::from_utf8_lossy(&created.stdout).to_string();
     let url = stdout_str.split_whitespace().last().unwrap_or("");
     let gist = url.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    let gist_re = Regex::new(r"^[0-9a-f]{20,}$").expect("valid regex");
+    static GIST_ID_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let gist_re = cached_regex(&GIST_ID_RE, r"^[0-9a-f]{20,}$")?;
     if !gist_re.is_match(gist).unwrap_or(false) {
         return Err(GuardError::new("gh printed no gist URL."));
     }
@@ -367,7 +392,11 @@ fn gist_with_binaries(
             fs::copy(&argv[idx], checkout.join(name))?;
         }
         let email_out = run(
-            &["git".to_string(), "config".to_string(), "user.email".to_string()],
+            &[
+                "git".to_string(),
+                "config".to_string(),
+                "user.email".to_string(),
+            ],
             Some(&checkout),
             None,
             &[0, 1],
@@ -457,27 +486,28 @@ pub fn gh_wrapper(argv: &[String]) -> i32 {
         let (profile, target) = if post.is_gist {
             let mut vis = post.visibility;
             if vis.is_none()
-                && let Some(ref t) = post.target {
-                    let out = run(
-                        &[
-                            gh.clone(),
-                            "api".to_string(),
-                            format!("gists/{t}"),
-                            "--jq".to_string(),
-                            ".public".to_string(),
-                        ],
-                        None,
-                        None,
-                        &[0],
-                        None,
-                    )?
-                    .stdout;
-                    vis = if String::from_utf8_lossy(&out).trim() == "true" {
-                        Some(Visibility::Public)
-                    } else {
-                        Some(Visibility::Private)
-                    };
-                }
+                && let Some(ref t) = post.target
+            {
+                let out = run(
+                    &[
+                        gh.clone(),
+                        "api".to_string(),
+                        format!("gists/{t}"),
+                        "--jq".to_string(),
+                        ".public".to_string(),
+                    ],
+                    None,
+                    None,
+                    &[0],
+                    None,
+                )?
+                .stdout;
+                vis = if String::from_utf8_lossy(&out).trim() == "true" {
+                    Some(Visibility::Public)
+                } else {
+                    Some(Visibility::Private)
+                };
+            }
             let p = match vis {
                 Some(Visibility::Public) => Profile::Candidate,
                 Some(Visibility::Private) | None => Profile::Private,
@@ -520,21 +550,32 @@ pub fn gh_wrapper(argv: &[String]) -> i32 {
 
     if !findings.is_empty() {
         emit(&findings, "Use prepare-public for the full local audit.");
-        eprintln!("repo-guard: gh did not post the text. Remove the findings and run the command again.");
+        eprintln!(
+            "repo-guard: gh did not post the text. Remove the findings and run the command again."
+        );
         return 1;
     }
 
     if let Some(post) = post_opt {
         let mut binaries = Vec::new();
         for &idx in &post.positional {
-            if idx < argv.len() && argv[idx] != "-" && Path::new(&argv[idx]).is_file()
+            if idx < argv.len()
+                && argv[idx] != "-"
+                && Path::new(&argv[idx]).is_file()
                 && let Ok(bytes) = fs::read(&argv[idx])
-                    && is_binary(&bytes) {
-                        binaries.push(idx);
-                    }
+                && is_binary(&bytes)
+            {
+                binaries.push(idx);
+            }
         }
         if !binaries.is_empty() {
-            return match gist_with_binaries(&gh, argv, &post.positional, &binaries, stdin_buf.as_deref()) {
+            return match gist_with_binaries(
+                &gh,
+                argv,
+                &post.positional,
+                &binaries,
+                stdin_buf.as_deref(),
+            ) {
                 Ok(code) => code,
                 Err(err) => {
                     eprintln!("repo-guard: {err}");

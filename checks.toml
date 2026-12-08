@@ -1,5 +1,5 @@
 # Declarative check graph (`fleet gate validate`, `fleet gate run --tier pre-submit|land|ci`).
-presets = ["self-hosted-actions", "testing-playbook"]
+presets = ["self-hosted-actions", "rust-workspace", "testing-playbook"]
 
 [defaults]
 quiet_pass = true

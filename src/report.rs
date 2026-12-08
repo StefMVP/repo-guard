@@ -1,14 +1,19 @@
+use crate::process::cached_regex;
 use crate::readme::html_escape;
 use crate::types::{GuardError, Result, ReviewDecision};
-use chrono::Local;
 use fancy_regex::Regex;
+use jiff::ZonedDateTime;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 pub fn review_body(content: &str) -> Result<String> {
-    let html_tag = Regex::new(r"(?i)<html\b").expect("valid regex");
-    let body_re = Regex::new(r"(?is)<body\b[^>]*>(.*?)</body\s*>").expect("valid regex");
-    let strip_tags = Regex::new(r"(?s)<[^>]+>").expect("valid regex");
+    static HTML_TAG_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static BODY_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static STRIP_TAGS_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let html_tag = cached_regex(&HTML_TAG_RE, r"(?i)<html\b")?;
+    let body_re = cached_regex(&BODY_RE, r"(?is)<body\b[^>]*>(.*?)</body\s*>")?;
+    let strip_tags = cached_regex(&STRIP_TAGS_RE, r"(?s)<[^>]+>")?;
 
     if !html_tag.is_match(content).unwrap_or(false) {
         return Err(GuardError::new(
@@ -87,7 +92,9 @@ pub fn render(
         "The audit covers fetched history and accessible GitHub text, retained Actions logs and artifacts."
     };
 
-    let timestamp = Local::now().format("%Y-%m-%d %H:%M %Z").to_string();
+    let timestamp = ZonedDateTime::now()
+        .strftime("%Y-%m-%d %H:%M %Z")
+        .to_string();
 
     let mut rows = String::new();
     for item in findings {

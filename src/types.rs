@@ -68,7 +68,11 @@ pub enum HookEvent {
 }
 
 impl HookEvent {
-    pub const ALL: [HookEvent; 3] = [HookEvent::PreCommit, HookEvent::CommitMsg, HookEvent::PrePush];
+    pub const ALL: [HookEvent; 3] = [
+        HookEvent::PreCommit,
+        HookEvent::CommitMsg,
+        HookEvent::PrePush,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -175,7 +179,12 @@ pub struct Finding {
 }
 
 impl Finding {
-    pub fn new(rule: impl Into<String>, path: impl Into<String>, line: usize, commit: impl Into<String>) -> Self {
+    pub fn new(
+        rule: impl Into<String>,
+        path: impl Into<String>,
+        line: usize,
+        commit: impl Into<String>,
+    ) -> Self {
         Self {
             rule: rule.into(),
             path: path.into(),

@@ -1,8 +1,10 @@
 //! Prove-failure-first real-binary integration tests for Wave 1 capabilities:
 //! 1. `check --mode tracked`
-//! 2. Mechanical `readme-check` (zero personal taste)
+//! 2. Security/privacy/integrity `readme-check` + optional `design lint readme` delegation
 //! 3. Typed Plugin API v1 runner (`[plugins]` + `~/.config/repo-guard/plugins/` + `--strict-public`)
 //! 4. `gh-wrapper` enforcement
+//! 5. Read-only commands never leak empty state directories
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use serde_json::Value;
 use std::fs;
@@ -82,7 +84,16 @@ impl Env {
         }
         fs::write(&path, content).unwrap();
         self.git(repo, &["add", "--", rel]);
-        self.git(repo, &["-c", "core.hooksPath=/dev/null", "commit", "-qm", &format!("add {rel}")]);
+        self.git(
+            repo,
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-qm",
+                &format!("add {rel}"),
+            ],
+        );
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -121,12 +132,25 @@ fn tracked_mode_proves_failure_then_passes_clean() {
         .iter()
         .map(|f| f["rule"].as_str().unwrap())
         .collect();
-    assert!(rules.contains(&"personal-path"), "missing personal-path: {rules:?}");
-    assert!(rules.contains(&"private-name"), "missing private-name: {rules:?}");
-    assert!(rules.iter().any(|r| r.contains("github")), "missing credential: {rules:?}");
+    assert!(
+        rules.contains(&"personal-path"),
+        "missing personal-path: {rules:?}"
+    );
+    assert!(
+        rules.contains(&"private-name"),
+        "missing private-name: {rules:?}"
+    );
+    assert!(
+        rules.iter().any(|r| r.contains("github")),
+        "missing credential: {rules:?}"
+    );
 
     // Fix tracked file -> prove clean pass
-    env.commit_file(&repo, "src/config.txt", b"PATH=/home/example/data\nORG=Acme\n");
+    env.commit_file(
+        &repo,
+        "src/config.txt",
+        b"PATH=/home/example/data\nORG=Acme\n",
+    );
     let clean = env.run(&["check", "--repo", &repo_s, "--mode", "tracked", "--json"]);
     assert_eq!(
         clean.status.code(),
@@ -137,7 +161,7 @@ fn tracked_mode_proves_failure_then_passes_clean() {
 }
 
 #[test]
-fn mechanical_readme_checks_prove_failure_then_pass_clean() {
+fn readme_check_security_integrity_and_optional_design_delegation() {
     let env = Env::new();
     let repo = env.make_repo("readme-repo");
 
@@ -148,38 +172,153 @@ fn mechanical_readme_checks_prove_failure_then_pass_clean() {
     env.commit_file(&repo, "docs/dark.png", b"small-dark");
     env.commit_file(&repo, "LICENSE", b"MIT\n");
 
-    // Broken local link, missing alt text, oversized asset, picture without dark source, checklist heading
-    let bad_readme = "\
+    let fake_token = format!("ghp_{}", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+    // Contains broken local link, oversized unapproved asset, private term, credential,
+    // plus design-only issues (missing alt, unthemed picture, checklist heading).
+    let bad_readme = format!(
+        "\
 # Project
 
 ![](docs/light.png)
 [broken](docs/does-not-exist.md)
 ![huge](docs/huge.png)
 <picture><img src=\"docs/light.png\" alt=\"Light\"></picture>
+Internal Northwind doc with {fake_token}.
 
 ## Testing
 
 All tests pass.
-";
+"
+    );
     env.commit_file(&repo, "README.md", bad_readme.as_bytes());
     let repo_s = repo.to_string_lossy().to_string();
 
-    let bad = env.run(&["readme-check", "--repo", &repo_s, "--json"]);
-    assert_eq!(bad.status.code(), Some(1), "expected mechanical readme-check failure");
-    let findings: Value = serde_json::from_slice(&bad.stdout).unwrap();
-    let rules: Vec<&str> = findings
+    // 1. Without `design` on PATH: security/privacy/integrity checks fire; design rules skip cleanly.
+    let bad_no_design = Command::new(&env.bin)
+        .args(["readme-check", "--repo", &repo_s, "--json"])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run readme-check without design");
+    assert_eq!(
+        bad_no_design.status.code(),
+        Some(1),
+        "expected readme-check failure; stderr={}",
+        String::from_utf8_lossy(&bad_no_design.stderr)
+    );
+    let findings_no_design: Value = serde_json::from_slice(&bad_no_design.stdout).unwrap();
+    let rules_no_design: Vec<&str> = findings_no_design
         .as_array()
         .unwrap()
         .iter()
         .map(|f| f["rule"].as_str().unwrap())
         .collect();
-    assert!(rules.contains(&"readme-missing-alt"), "missing readme-missing-alt: {rules:?}");
-    assert!(rules.contains(&"readme-broken-link"), "missing readme-broken-link: {rules:?}");
-    assert!(rules.contains(&"readme-oversized-asset"), "missing readme-oversized-asset: {rules:?}");
-    assert!(rules.contains(&"readme-missing-dark-source"), "missing readme-missing-dark-source: {rules:?}");
-    assert!(rules.contains(&"readme-checklist"), "missing readme-checklist: {rules:?}");
+    assert!(
+        rules_no_design.contains(&"readme-broken-link"),
+        "missing readme-broken-link: {rules_no_design:?}"
+    );
+    assert!(
+        rules_no_design.contains(&"readme-oversized-asset"),
+        "missing readme-oversized-asset: {rules_no_design:?}"
+    );
+    assert!(
+        rules_no_design.contains(&"private-name"),
+        "missing private-name: {rules_no_design:?}"
+    );
+    assert!(
+        rules_no_design.iter().any(|r| r.contains("github")),
+        "missing credential finding: {rules_no_design:?}"
+    );
+    for removed in [
+        "readme-missing-alt",
+        "readme-missing-dark-source",
+        "readme-checklist",
+    ] {
+        assert!(
+            !rules_no_design.contains(&removed),
+            "duplicate design rule {removed} must be deleted: {rules_no_design:?}"
+        );
+    }
 
-    // Clean README -> passes with exit 0
+    // 2. With `design` on PATH: design rules are delegated via `design lint readme --json`
+    // and duplicate `readme/broken-link` is suppressed.
+    let fake_bin = env._tmp.path().join("fake-design-bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let design_args_log = env._tmp.path().join("design-args.txt");
+    let fake_design = fake_bin.join("design");
+    fs::write(
+        &fake_design,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" > {log:?}
+if grep -q '!\[\]' "$3"; then
+  printf '%s\n' '{{"file":"'"$3"'","findings":[{{"severity":"error","rule":"readme/missing-alt","file":"'"$3"'","line":3,"message":"missing alt text","fix_hint":"Add alt text"}},{{"severity":"warning","rule":"readme/theme-picture-pairing","file":"'"$3"'","line":6,"message":"missing dark source","fix_hint":"Add dark source"}},{{"severity":"error","rule":"readme/broken-link","file":"'"$3"'","line":4,"message":"duplicate broken link"}}]}}'
+  exit 1
+fi
+printf '%s\n' '{{"file":"'"$3"'","findings":[]}}'
+exit 0
+"#,
+            log = design_args_log.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_design, fs::Permissions::from_mode(0o755)).unwrap();
+    let path_with_design = format!("{}:/usr/bin:/bin", fake_bin.display());
+
+    let bad_with_design = Command::new(&env.bin)
+        .args([
+            "readme-check",
+            "--repo",
+            &repo_s,
+            "--json",
+            "--strict-public",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .env("PATH", &path_with_design)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run readme-check with design");
+    assert_eq!(bad_with_design.status.code(), Some(1));
+    let findings_with_design: Value = serde_json::from_slice(&bad_with_design.stdout).unwrap();
+    let items = findings_with_design.as_array().unwrap();
+    let rules_with_design: Vec<&str> = items.iter().map(|f| f["rule"].as_str().unwrap()).collect();
+    assert!(
+        rules_with_design.contains(&"readme/missing-alt"),
+        "expected delegated readme/missing-alt: {rules_with_design:?}"
+    );
+    assert!(
+        rules_with_design.contains(&"readme/theme-picture-pairing"),
+        "expected delegated readme/theme-picture-pairing: {rules_with_design:?}"
+    );
+    assert!(
+        !rules_with_design.contains(&"readme/broken-link"),
+        "duplicate readme/broken-link should be suppressed: {rules_with_design:?}"
+    );
+    let delegated = items
+        .iter()
+        .find(|f| f["rule"].as_str() == Some("readme/missing-alt"))
+        .unwrap();
+    assert_eq!(
+        delegated["path"].as_str(),
+        Some("README.md"),
+        "delegated finding paths must be repo-relative"
+    );
+    let recorded_args = fs::read_to_string(&design_args_log).unwrap();
+    assert!(
+        recorded_args.contains("lint readme")
+            && recorded_args.contains("--json")
+            && recorded_args.contains("--strict-public"),
+        "expected --strict-public forwarded to design CLI: {recorded_args}"
+    );
+
+    // 3. Clean README -> passes with exit 0 both with and without design
     let good_readme = "\
 # Project
 
@@ -191,12 +330,112 @@ All tests pass.
 See [LICENSE](LICENSE).
 ";
     env.commit_file(&repo, "README.md", good_readme.as_bytes());
-    let good = env.run(&["readme-check", "--repo", &repo_s, "--json"]);
+    for path_val in ["/usr/bin:/bin", path_with_design.as_str()] {
+        let good = Command::new(&env.bin)
+            .args(["readme-check", "--repo", &repo_s, "--json"])
+            .env("REPO_GUARD_CONFIG", &env.config_dir)
+            .env("REPO_GUARD_STATE", &env.state_dir)
+            .env("PATH", path_val)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run clean readme-check");
+        assert_eq!(
+            good.status.code(),
+            Some(0),
+            "expected clean readme-check (PATH={path_val}), got stdout={} stderr={}",
+            String::from_utf8_lossy(&good.stdout),
+            String::from_utf8_lossy(&good.stderr)
+        );
+    }
+}
+
+#[test]
+fn read_only_commands_create_zero_state_directories() {
+    let env = Env::new();
+    let repo = env.make_repo("no-leak-repo");
+    env.commit_file(&repo, "README.md", b"# Clean Repo\n\nSimple tool.\n");
+    env.commit_file(&repo, "LICENSE", b"MIT\n");
+    fs::write(repo.join("staged.txt"), b"clean staged line\n").unwrap();
+    env.git(&repo, &["add", "staged.txt"]);
+
+    let repo_s = repo.to_string_lossy().to_string();
+    let fresh_state = env._tmp.path().join("fresh-state-no-leak");
+    fs::create_dir_all(&fresh_state).unwrap();
+
+    for args in [
+        vec!["check", "--repo", &repo_s, "--mode", "staged"],
+        vec!["check", "--repo", &repo_s, "--mode", "tracked"],
+        vec!["check", "--repo", &repo_s, "--mode", "history"],
+        vec!["hook", "--repo", &repo_s, "pre-commit"],
+        vec!["status", "--repo", &repo_s],
+        vec!["readme-check", "--repo", &repo_s],
+    ] {
+        let out = Command::new(&env.bin)
+            .args(&args)
+            .env("REPO_GUARD_CONFIG", &env.config_dir)
+            .env("REPO_GUARD_STATE", &fresh_state)
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run read-only command");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "command {args:?} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let entries: Vec<_> = fs::read_dir(&fresh_state)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(
+            entries.is_empty(),
+            "read-only command {args:?} leaked state entries: {entries:?}"
+        );
+    }
+
+    // Write commands (e.g. approve-binary) DO create the repo state directory on demand.
+    fs::write(repo.join("asset.bin"), b"\x00\x01\x02bin").unwrap();
+    env.git(&repo, &["add", "asset.bin"]);
+    let approve = Command::new(&env.bin)
+        .args([
+            "approve-binary",
+            "--repo",
+            &repo_s,
+            "asset.bin",
+            "--note",
+            "Reviewed sample binary",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &fresh_state)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run approve-binary");
     assert_eq!(
-        good.status.code(),
+        approve.status.code(),
         Some(0),
-        "expected clean readme-check, got: {}",
-        String::from_utf8_lossy(&good.stdout)
+        "approve-binary failed: {}",
+        String::from_utf8_lossy(&approve.stderr)
+    );
+    let entries: Vec<_> = fs::read_dir(&fresh_state)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "approve-binary should create exactly one state dir"
+    );
+    assert!(
+        entries[0].path().join("binary-reviews.json").is_file(),
+        "binary-reviews.json missing inside state dir"
     );
 }
 
@@ -287,11 +526,23 @@ exit 1
         .iter()
         .map(|f| f["rule"].as_str().unwrap())
         .collect();
-    assert!(both_rules.contains(&"global/private-rule"), "expected global plugin: {both_rules:?}");
-    assert!(both_rules.contains(&"project/readme-rule"), "expected project plugin: {both_rules:?}");
+    assert!(
+        both_rules.contains(&"global/private-rule"),
+        "expected global plugin: {both_rules:?}"
+    );
+    assert!(
+        both_rules.contains(&"project/readme-rule"),
+        "expected project plugin: {both_rules:?}"
+    );
 
     // --strict-public: user-global plugin MUST be disabled; project plugin stays active
-    let strict = env.run(&["readme-check", "--repo", &repo_s, "--json", "--strict-public"]);
+    let strict = env.run(&[
+        "readme-check",
+        "--repo",
+        &repo_s,
+        "--json",
+        "--strict-public",
+    ]);
     assert_eq!(strict.status.code(), Some(1));
     let strict_findings: Value = serde_json::from_slice(&strict.stdout).unwrap();
     let strict_rules: Vec<&str> = strict_findings
@@ -311,7 +562,13 @@ exit 1
 
     // Fail-closed: broken plugin JSON causes exit 2
     fs::write(&proj_check, "#!/bin/sh\necho 'not-json'\nexit 0\n").unwrap();
-    let broken = env.run(&["readme-check", "--repo", &repo_s, "--json", "--strict-public"]);
+    let broken = env.run(&[
+        "readme-check",
+        "--repo",
+        &repo_s,
+        "--json",
+        "--strict-public",
+    ]);
     assert_eq!(
         broken.status.code(),
         Some(2),
@@ -328,7 +585,13 @@ fn gh_wrapper_blocks_public_creation_and_private_leaks() {
 
     // 1. Public repo creation blocked
     let blocked_pub = Command::new(&env.bin)
-        .args(["gh-wrapper", "--", "repo", "create", "example-owner/new-repo"])
+        .args([
+            "gh-wrapper",
+            "--",
+            "repo",
+            "create",
+            "example-owner/new-repo",
+        ])
         .env("REPO_GUARD_CONFIG", &env.config_dir)
         .env("REPO_GUARD_STATE", &env.state_dir)
         .env("REPO_GUARD_GH", &fake_gh)
@@ -338,7 +601,16 @@ fn gh_wrapper_blocks_public_creation_and_private_leaks() {
 
     // 2. Private name in PR body blocked
     let blocked_pr = Command::new(&env.bin)
-        .args(["gh-wrapper", "--", "pr", "create", "-t", "Update", "-b", "Northwind internal"])
+        .args([
+            "gh-wrapper",
+            "--",
+            "pr",
+            "create",
+            "-t",
+            "Update",
+            "-b",
+            "Northwind internal",
+        ])
         .env("REPO_GUARD_CONFIG", &env.config_dir)
         .env("REPO_GUARD_STATE", &env.state_dir)
         .env("REPO_GUARD_GH", &fake_gh)
@@ -348,7 +620,16 @@ fn gh_wrapper_blocks_public_creation_and_private_leaks() {
 
     // 3. Clean PR body forwarded to real gh
     let ok_pr = Command::new(&env.bin)
-        .args(["gh-wrapper", "--", "pr", "create", "-t", "Update", "-b", "Clean release notes"])
+        .args([
+            "gh-wrapper",
+            "--",
+            "pr",
+            "create",
+            "-t",
+            "Update",
+            "-b",
+            "Clean release notes",
+        ])
         .env("REPO_GUARD_CONFIG", &env.config_dir)
         .env("REPO_GUARD_STATE", &env.state_dir)
         .env("REPO_GUARD_GH", &fake_gh)
@@ -523,7 +804,12 @@ else:
         .env("PATH", &path_env)
         .output()
         .unwrap();
-    assert_eq!(ch.status.code(), Some(0), "clean-history stderr={}", String::from_utf8_lossy(&ch.stderr));
+    assert_eq!(
+        ch.status.code(),
+        Some(0),
+        "clean-history stderr={}",
+        String::from_utf8_lossy(&ch.stderr)
+    );
 
     let fake_git = fake_bin.join("git");
     fs::write(
@@ -537,9 +823,35 @@ else:
     fs::set_permissions(&fake_git, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Push clean copy to local bare repo, then point origin at GitHub URL
-    env.git(&clean_dest, &["-c", "core.hooksPath=/dev/null", "push", "-q", &bare.to_string_lossy(), "main:refs/heads/main"]);
-    env.git(&clean_dest, &["remote", "add", "origin", "https://github.com/example-owner/demo.git"]);
-    env.git(&clean_dest, &["fetch", "-q", &bare.to_string_lossy(), "+refs/heads/*:refs/remotes/origin/*"]);
+    env.git(
+        &clean_dest,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "push",
+            "-q",
+            &bare.to_string_lossy(),
+            "main:refs/heads/main",
+        ],
+    );
+    env.git(
+        &clean_dest,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example-owner/demo.git",
+        ],
+    );
+    env.git(
+        &clean_dest,
+        &[
+            "fetch",
+            "-q",
+            &bare.to_string_lossy(),
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
 
     // Approve binary asset in clean checkout
     let ab = Command::new(&env.bin)
@@ -585,8 +897,14 @@ else:
         .iter()
         .map(|f| f["rule"].as_str().unwrap())
         .collect();
-    assert!(bad_rules.contains(&"github-description-em-dash"), "missing em-dash rule: {bad_rules:?}");
-    assert!(bad_rules.contains(&"github-description-length"), "missing length rule: {bad_rules:?}");
+    assert!(
+        bad_rules.contains(&"github-description-em-dash"),
+        "missing em-dash rule: {bad_rules:?}"
+    );
+    assert!(
+        bad_rules.contains(&"github-description-length"),
+        "missing length rule: {bad_rules:?}"
+    );
 
     // 3. Fix GitHub description -> prepare-public passes cleanly
     fs::write(
@@ -650,7 +968,12 @@ else:
         .env("PATH", &path_env)
         .output()
         .unwrap();
-    assert_eq!(rev.status.code(), Some(0), "review stderr={}", String::from_utf8_lossy(&rev.stderr));
+    assert_eq!(
+        rev.status.code(),
+        Some(0),
+        "review stderr={}",
+        String::from_utf8_lossy(&rev.stderr)
+    );
 
     let pub_out = Command::new(&env.bin)
         .args([
@@ -681,21 +1004,42 @@ else:
     assert!(pub_stdout.contains("Promoted:"));
 
     // Verify original repo was archived and clean checkout now sits at repo path
-    let archive_path = env._tmp.path().join("_archive/demo-promote-private-history");
-    assert!(archive_path.join(".git").is_dir(), "archive checkout missing");
+    let archive_path = env
+        ._tmp
+        .path()
+        .join("_archive/demo-promote-private-history");
+    assert!(
+        archive_path.join(".git").is_dir(),
+        "archive checkout missing"
+    );
     assert!(repo.join(".git").is_dir(), "promoted checkout missing");
     // The land queue moved with the checkout; old-path state was dropped.
-    assert!(repo.join(".land/queue.db").is_file(), "land queue left in the archive");
-    assert!(repo.join(".land/land_ed25519").is_file(), "land signing key left in the archive");
-    assert!(!repo.join(".land/daemon.lock").exists(), "stale land lock carried over");
-    assert!(!archive_path.join(".land").exists(), "archive still holds the land queue");
+    assert!(
+        repo.join(".land/queue.db").is_file(),
+        "land queue left in the archive"
+    );
+    assert!(
+        repo.join(".land/land_ed25519").is_file(),
+        "land signing key left in the archive"
+    );
+    assert!(
+        !repo.join(".land/daemon.lock").exists(),
+        "stale land lock carried over"
+    );
+    assert!(
+        !archive_path.join(".land").exists(),
+        "archive still holds the land queue"
+    );
     // The clean checkout tracks origin.
     let upstream = Command::new("git")
         .current_dir(&repo)
         .args(["rev-parse", "--abbrev-ref", "HEAD@{upstream}"])
         .output()
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&upstream.stdout).trim(), "origin/main");
+    assert_eq!(
+        String::from_utf8_lossy(&upstream.stdout).trim(),
+        "origin/main"
+    );
     let promoted_log = Command::new("git")
         .current_dir(&repo)
         .args(["log", "--format=%ae"])
@@ -723,8 +1067,19 @@ fn planned_public_name_wins_over_a_temporary_origin() {
     // renamed to its planned public name (demo) links to the planned name.
     let env = Env::new();
     let repo = env.make_repo("staged");
-    env.git(&repo, &["remote", "add", "origin", "https://github.com/example-owner/demo-next.git"]);
-    env.git(&repo, &["config", "repoGuard.publicRepository", "example-owner/demo"]);
+    env.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example-owner/demo-next.git",
+        ],
+    );
+    env.git(
+        &repo,
+        &["config", "repoGuard.publicRepository", "example-owner/demo"],
+    );
     // Both the planned URL and the current (temporary) URL are the repository itself.
     fs::write(
         repo.join("README.md"),
@@ -733,11 +1088,46 @@ fn planned_public_name_wins_over_a_temporary_origin() {
     .unwrap();
     env.git(&repo, &["add", "README.md"]);
     let out = Command::new(&env.bin)
-        .args(["check", "--repo", &repo.to_string_lossy(), "--mode", "tracked"])
+        .args([
+            "check",
+            "--repo",
+            &repo.to_string_lossy(),
+            "--mode",
+            "tracked",
+        ])
         .env("REPO_GUARD_CONFIG", &env.config_dir)
         .env("REPO_GUARD_STATE", &env.state_dir)
         .output()
         .unwrap();
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(!text.contains("private-repo-url"), "planned public URL flagged: {text}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !text.contains("private-repo-url"),
+        "planned public URL flagged: {text}"
+    );
+}
+
+#[test]
+fn cli_version_flag_succeeds_and_prints_package_version() {
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_repo-guard"));
+    let out = Command::new(&bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run repo-guard --version");
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.starts_with("repo-guard "),
+        "unexpected --version output: {stdout}"
+    );
+    assert!(
+        stdout.contains(env!("CARGO_PKG_VERSION")),
+        "missing package version in: {stdout}"
+    );
 }

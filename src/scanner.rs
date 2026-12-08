@@ -1,6 +1,6 @@
 use crate::process::{
-    cli_path, config_dir, examples_dir, home_dir, is_executable, load_json, run, sha256_hex,
-    shell_join, skill_dir, state_dir, BETTERLEAKS_VERSION,
+    BETTERLEAKS_VERSION, cli_path, config_dir, examples_dir, home_dir, is_executable, load_json,
+    run, sha256_hex, shell_join, skill_dir, state_dir,
 };
 use crate::types::{Finding, GuardError, Result, ScanMode};
 use flate2::read::GzDecoder;
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use tar::Archive;
 use tempfile::Builder;
@@ -61,7 +61,9 @@ pub fn binary() -> Result<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            home_dir().join(format!(".local/share/repo-guard/betterleaks-{BETTERLEAKS_VERSION}"))
+            home_dir().join(format!(
+                ".local/share/repo-guard/betterleaks-{BETTERLEAKS_VERSION}"
+            ))
         });
     if !item.is_file() || !is_executable(&item) {
         return Err(GuardError::new(
@@ -89,7 +91,10 @@ pub fn scanner(
         "--ignore-gitleaks-allow".to_string(),
         "--validation=false".to_string(),
         "--config".to_string(),
-        cfg_dir.join("betterleaks.toml").to_string_lossy().to_string(),
+        cfg_dir
+            .join("betterleaks.toml")
+            .to_string_lossy()
+            .to_string(),
         "--gitleaks-ignore-path".to_string(),
         cfg_dir.to_string_lossy().to_string(),
         "--report-format".to_string(),
@@ -201,9 +206,8 @@ pub fn install(skill_dirs: Option<Vec<PathBuf>>) -> Result<()> {
                 break;
             }
         }
-        let payload = payload.ok_or_else(|| {
-            GuardError::new("Betterleaks archive did not contain the binary.")
-        })?;
+        let payload = payload
+            .ok_or_else(|| GuardError::new("Betterleaks archive did not contain the binary."))?;
         fs::write(&target, payload)?;
         fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
     }
@@ -265,7 +269,9 @@ pub fn install(skill_dirs: Option<Vec<PathBuf>>) -> Result<()> {
             .collect();
         examples.sort();
         for example in examples {
-            let name = example.file_name().unwrap();
+            let Some(name) = example.file_name() else {
+                continue;
+            };
             let dest = cfg.join(name);
             if !dest.exists() {
                 fs::copy(&example, &dest)?;

@@ -17,6 +17,7 @@ use std::path::PathBuf;
 #[derive(Debug, Parser)]
 #[command(
     name = "repo-guard",
+    version,
     about = "Local checks and an explicit private-to-public release gate."
 )]
 pub struct Cli {
@@ -232,7 +233,7 @@ fn dispatch(command: Commands) -> Result<i32> {
             strict_public,
         } => {
             let root = resolve_repo(repo)?;
-            let mut findings = readme_check(&root)?;
+            let mut findings = readme_check(&root, strict_public)?;
             let readme_files: Vec<String> = fs::read_dir(&root)?
                 .filter_map(|e| e.ok())
                 .filter(|e| e.path().is_file())
@@ -258,7 +259,10 @@ fn dispatch(command: Commands) -> Result<i32> {
             global_hooks,
         } => {
             if global_hooks {
-                println!("{}", serde_json::to_string_pretty(&audit::enable_global()?)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&audit::enable_global()?)?
+                );
                 return Ok(0);
             }
             let root = resolve_repo(repo)?;
@@ -298,7 +302,13 @@ fn dispatch(command: Commands) -> Result<i32> {
             let hook_files: Vec<String> = match mode {
                 ScanMode::Staged => git(
                     &root,
-                    &["diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"],
+                    &[
+                        "diff",
+                        "--cached",
+                        "--name-only",
+                        "--diff-filter=ACMRT",
+                        "-z",
+                    ],
                 )?
                 .split(|&b| b == 0)
                 .filter(|b| !b.is_empty())
@@ -310,7 +320,8 @@ fn dispatch(command: Commands) -> Result<i32> {
                     .map(|b| String::from_utf8_lossy(b).to_string())
                     .collect(),
             };
-            let (_, plugin_findings) = run_plugins(&root, mode.as_str(), &hook_files, strict_public)?;
+            let (_, plugin_findings) =
+                run_plugins(&root, mode.as_str(), &hook_files, strict_public)?;
             findings.extend(plugin_findings);
             findings = deduplicate_findings(findings);
             if as_json {
@@ -354,11 +365,12 @@ fn dispatch(command: Commands) -> Result<i32> {
                 .collect();
             let (_, plugin_findings) = run_plugins(&root, "audit", &files, strict_public)?;
             if !plugin_findings.is_empty()
-                && let Some(arr) = result["findings"].as_array_mut() {
-                    for pf in plugin_findings {
-                        arr.push(serde_json::to_value(pf)?);
-                    }
+                && let Some(arr) = result["findings"].as_array_mut()
+            {
+                for pf in plugin_findings {
+                    arr.push(serde_json::to_value(pf)?);
                 }
+            }
             let findings: Vec<crate::types::Finding> =
                 serde_json::from_value(result["findings"].clone()).unwrap_or_default();
             if as_json {
@@ -412,7 +424,11 @@ fn dispatch(command: Commands) -> Result<i32> {
             let root = resolve_repo(repo)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&audit::clean_history(&root, &destination, &confirm)?)?
+                serde_json::to_string_pretty(&audit::clean_history(
+                    &root,
+                    &destination,
+                    &confirm
+                )?)?
             );
             Ok(0)
         }
@@ -435,6 +451,6 @@ fn dispatch(command: Commands) -> Result<i32> {
             let _ = audit::approve_finding(&root, &fingerprint, &note)?;
             Ok(0)
         }
-        Commands::GhWrapper { .. } => unreachable!("handled before dispatch"),
+        Commands::GhWrapper { args } => Ok(gh_wrapper(&args)),
     }
 }

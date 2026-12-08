@@ -97,7 +97,10 @@ pub fn load_project_config(repo: &Path) -> Result<(RepoGuardProjectConfig, serde
     Ok((cfg, json_val))
 }
 
-fn load_manifest_dir(dir: &Path, expected_scope: Option<PluginScope>) -> Result<Option<DiscoveredPlugin>> {
+fn load_manifest_dir(
+    dir: &Path,
+    expected_scope: Option<PluginScope>,
+) -> Result<Option<DiscoveredPlugin>> {
     let manifest_path = dir.join("plugin.toml");
     if !manifest_path.is_file() {
         return Ok(None);
@@ -137,7 +140,10 @@ fn load_manifest_dir(dir: &Path, expected_scope: Option<PluginScope>) -> Result<
     }))
 }
 
-pub fn discover_plugins(repo: &Path, strict_public: bool) -> Result<(Vec<DiscoveredPlugin>, serde_json::Value)> {
+pub fn discover_plugins(
+    repo: &Path,
+    strict_public: bool,
+) -> Result<(Vec<DiscoveredPlugin>, serde_json::Value)> {
     let mut plugins = Vec::new();
 
     // Layer 2: User-global plugins (~/.config/repo-guard/plugins/*/plugin.toml).
@@ -251,13 +257,11 @@ pub fn run_plugins(
                 findings: ref plugin_findings,
             } => {
                 for pf in plugin_findings {
-                    findings.push(
-                        Finding::new(&pf.rule, &pf.file, pf.line, "").with_details(
-                            pf.severity,
-                            &pf.message,
-                            pf.fix_hint.clone(),
-                        ),
-                    );
+                    findings.push(Finding::new(&pf.rule, &pf.file, pf.line, "").with_details(
+                        pf.severity,
+                        &pf.message,
+                        pf.fix_hint.clone(),
+                    ));
                 }
                 outcomes.push(outcome);
             }

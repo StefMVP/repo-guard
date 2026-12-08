@@ -2,6 +2,8 @@
 name = "repo-guard"
 version = "0.2.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/StefMVP/repo-guard"
 description = "Local checks and an explicit private-to-public release gate."
 
 [[bin]]
@@ -10,20 +12,35 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 fancy-regex = "0.14"
 flate2 = "1"
 hex = "0.4"
+jiff = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 sha2 = "0.10"
 tar = "0.4"
 tempfile = "3"
 toml = "0.8"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
+overflow-checks = true
 strip = true

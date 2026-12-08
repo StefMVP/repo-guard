@@ -1,10 +1,8 @@
 use crate::policy::{
-    privacy, privacy_history, root_ignored_local, scoped_policy, sensitive_name, Policy,
-    PrivacyScanner, MAX_STAGED_BYTES,
+    MAX_STAGED_BYTES, Policy, PrivacyScanner, privacy, privacy_history, root_ignored_local,
+    scoped_policy, sensitive_name,
 };
-use crate::process::{
-    git, load_json, repo_profile, run, sha256_hex, state_dir,
-};
+use crate::process::{cached_regex, git, load_json, repo_profile, run, sha256_hex, state_dir};
 use crate::scanner::{binary, scanner};
 use crate::types::{Finding, GuardError, HookEvent, Profile, Result, ScanMode};
 use fancy_regex::Regex;
@@ -13,6 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, Cursor, Read};
 use std::path::Path;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorIdentity {
@@ -37,13 +36,7 @@ pub fn staged_blobs(repo: &Path, names: &[String]) -> Result<Vec<(String, Vec<u8
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let mut args = vec![
-        "--literal-pathspecs",
-        "ls-files",
-        "--stage",
-        "-z",
-        "--",
-    ];
+    let mut args = vec!["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
     for n in names {
         args.push(n.as_str());
     }
@@ -103,13 +96,13 @@ pub fn staged_blobs(repo: &Path, names: &[String]) -> Result<Vec<(String, Vec<u8
             .parse()
             .map_err(|_| GuardError::new("Invalid blob size from git cat-file."))?;
         let mut content = vec![0u8; size];
-        cursor.read_exact(&mut content).map_err(|_| {
-            GuardError::new("Git did not return the complete staged file.")
-        })?;
+        cursor
+            .read_exact(&mut content)
+            .map_err(|_| GuardError::new("Git did not return the complete staged file."))?;
         let mut nl = [0u8; 1];
-        cursor.read_exact(&mut nl).map_err(|_| {
-            GuardError::new("Git did not return the complete staged file.")
-        })?;
+        cursor
+            .read_exact(&mut nl)
+            .map_err(|_| GuardError::new("Git did not return the complete staged file."))?;
         if nl[0] != b'\n' {
             return Err(GuardError::new(
                 "Git did not return the complete staged file.",
@@ -121,19 +114,17 @@ pub fn staged_blobs(repo: &Path, names: &[String]) -> Result<Vec<(String, Vec<u8
 }
 
 pub fn tag_metadata(repo: &Path, start_oid: &str) -> Result<Vec<u8>> {
+    static HEX_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
     let mut oid = start_oid.to_string();
     let mut output: Vec<Vec<u8>> = Vec::new();
-    let hex_re = Regex::new(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$").expect("valid regex");
+    let hex_re = cached_regex(&HEX_RE, r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")?;
     loop {
         let kind = git(repo, &["cat-file", "-t", &oid])?;
         if String::from_utf8_lossy(&kind).trim() != "tag" {
             break;
         }
         let value = git(repo, &["cat-file", "tag", &oid])?;
-        let first_line = value
-            .split(|&b| b == b'\n')
-            .next()
-            .unwrap_or(&[]);
+        let first_line = value.split(|&b| b == b'\n').next().unwrap_or(&[]);
         let next_oid = String::from_utf8_lossy(first_line)
             .strip_prefix("object ")
             .unwrap_or("")
@@ -190,9 +181,10 @@ pub fn author_findings(
         fp_bytes.extend_from_slice(canonical.as_bytes());
         let fingerprint = sha256_hex(&fp_bytes);
 
-        let is_configured = config.public_authors.iter().any(|pa| {
-            pa.name.as_deref() == Some(name) && pa.email.as_deref() == Some(email)
-        });
+        let is_configured = config
+            .public_authors
+            .iter()
+            .any(|pa| pa.name.as_deref() == Some(name) && pa.email.as_deref() == Some(email));
         let is_approved = approvals
             .get(&fingerprint)
             .map(|rec| rec.identity == identity)
@@ -267,32 +259,40 @@ pub fn staged_large_files(repo: &Path, names: &[String]) -> Result<Vec<Finding>>
     let mut output = Vec::new();
     for (name, line) in names.iter().zip(meta_str.lines()) {
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() == 2 && parts[0] == "blob"
+        if parts.len() == 2
+            && parts[0] == "blob"
             && let Ok(size) = parts[1].parse::<usize>()
-                && size > MAX_STAGED_BYTES {
-                    let oid = &objects[name];
-                    let blob = git(repo, &["cat-file", "blob", oid])?;
-                    let digest = sha256_hex(&blob);
-                    if !binary_approved(repo, &digest)? {
-                        output.push(Finding::new("large-file", name, 0, ""));
-                    }
-                }
+            && size > MAX_STAGED_BYTES
+        {
+            let oid = &objects[name];
+            let blob = git(repo, &["cat-file", "blob", oid])?;
+            let digest = sha256_hex(&blob);
+            if !binary_approved(repo, &digest)? {
+                output.push(Finding::new("large-file", name, 0, ""));
+            }
+        }
     }
     Ok(output)
 }
 
 pub fn metadata_sources(mut findings: Vec<Finding>, text: &str) -> Vec<Finding> {
-    let guard_commit_re = Regex::new(r"^guard-commit:([0-9a-f]{40,64})$").expect("valid regex");
+    static GUARD_COMMIT_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let guard_commit_re = GUARD_COMMIT_RE
+        .get_or_init(|| Regex::new(r"^guard-commit:([0-9a-f]{40,64})$").ok())
+        .as_ref();
     let mut sources: Vec<(String, usize)> = Vec::new();
     let mut commit = String::new();
     let mut start = 0usize;
     for (idx, line) in text.lines().enumerate() {
         let number = idx + 1;
         if line.starts_with("guard-commit:")
-            && let Ok(Some(caps)) = guard_commit_re.captures(line) {
-                commit = caps.get(1).unwrap().as_str().to_string();
-                start = number;
-            }
+            && let Some(re) = guard_commit_re
+            && let Ok(Some(caps)) = re.captures(line)
+            && let Some(m) = caps.get(1)
+        {
+            commit = m.as_str().to_string();
+            start = number;
+        }
         sources.push((commit.clone(), number - start));
     }
     for item in &mut findings {
@@ -349,7 +349,13 @@ pub fn check(
         ScanMode::Staged => {
             let raw_names = git(
                 repo,
-                &["diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"],
+                &[
+                    "diff",
+                    "--cached",
+                    "--name-only",
+                    "--diff-filter=ACMRT",
+                    "-z",
+                ],
             )?;
             let names: Vec<String> = raw_names
                 .split(|&b| b == 0)
@@ -360,7 +366,13 @@ pub fn check(
                 binary()?;
                 return Ok(Vec::new());
             }
-            output.extend(scanner(Some(repo), ScanMode::Staged, revisions, None, "metadata")?);
+            output.extend(scanner(
+                Some(repo),
+                ScanMode::Staged,
+                revisions,
+                None,
+                "metadata",
+            )?);
             let contents = if public {
                 staged_blobs(repo, &names)?
             } else {
@@ -423,7 +435,10 @@ pub fn check(
                 if content.contains(&0) {
                     if public && !binary_approved(repo, &blob)? {
                         output.push(Finding::new("binary-review", name, 0, ""));
-                    } else if !public && content.len() > MAX_STAGED_BYTES && !binary_approved(repo, &blob)? {
+                    } else if !public
+                        && content.len() > MAX_STAGED_BYTES
+                        && !binary_approved(repo, &blob)?
+                    {
                         output.push(Finding::new("large-file", name, 0, ""));
                     }
                 } else {
@@ -449,9 +464,8 @@ pub fn check(
             ];
             let options = revisions.unwrap_or(&default_opts);
             let (bl_res, hist_res) = std::thread::scope(|s| {
-                let bl_handle = s.spawn(|| {
-                    scanner(Some(repo), ScanMode::History, revisions, None, "metadata")
-                });
+                let bl_handle =
+                    s.spawn(|| scanner(Some(repo), ScanMode::History, revisions, None, "metadata"));
                 let hist_handle = s.spawn(|| -> Result<Vec<Finding>> {
                     let mut local_out = Vec::new();
                     let mut ref_metadata = git(repo, &["for-each-ref", "--format=%(refname)"])?;
@@ -504,9 +518,11 @@ pub fn check(
                         meta_parts.push(format!("guard-commit:{sha}\n{body}\n{author}{files_raw}"));
                         if public {
                             priv_parts.push(format!("guard-commit:{sha}\n{body}\n{files_raw}"));
-                            let offset =
-                                format!("{body}\n{author}").bytes().filter(|&b| b == b'\n').count()
-                                    + 1;
+                            let offset = format!("{body}\n{author}")
+                                .bytes()
+                                .filter(|&b| b == b'\n')
+                                .count()
+                                + 1;
                             for (idx, name) in files_raw.lines().enumerate() {
                                 if !name.is_empty() && sensitive_name(name, &ignored_dirs) {
                                     sensitive_history.push(Finding::new(
@@ -586,7 +602,8 @@ fn scan_text_batch_with_exceptions(
     let mut ranges: Vec<(usize, usize, &str)> = Vec::new();
     let mut cursor = 1usize;
     for (label, data) in contents {
-        let count = data.iter().filter(|&&b| b == b'\n').count() + usize::from(!data.ends_with(b"\n"));
+        let count =
+            data.iter().filter(|&&b| b == b'\n').count() + usize::from(!data.ends_with(b"\n"));
         joined.extend_from_slice(data);
         if !data.ends_with(b"\n") {
             joined.push(b'\n');
@@ -681,10 +698,12 @@ pub fn pushed_blob_findings(repo: &Path, revisions: &[String]) -> Result<Vec<Fin
     let mut sizes: HashMap<String, usize> = HashMap::new();
     for (oid, line) in oids.iter().zip(String::from_utf8_lossy(&meta).lines()) {
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() == 2 && parts[0] == "blob"
-            && let Ok(sz) = parts[1].parse::<usize>() {
-                sizes.insert(oid.clone(), sz);
-            }
+        if parts.len() == 2
+            && parts[0] == "blob"
+            && let Ok(sz) = parts[1].parse::<usize>()
+        {
+            sizes.insert(oid.clone(), sz);
+        }
     }
     let to_read: Vec<String> = oids
         .into_iter()
@@ -767,10 +786,20 @@ pub fn hook(repo: &Path, event: HookEvent, args: &[String], stdin: &[u8]) -> Res
                 return Err(GuardError::new("Commit message path is missing."));
             }
             let data = fs::read(&args[0])?;
-            let mut result = scanner(Some(repo), ScanMode::Staged, None, Some(&data), "commit message")?;
+            let mut result = scanner(
+                Some(repo),
+                ScanMode::Staged,
+                None,
+                Some(&data),
+                "commit message",
+            )?;
             if repo_profile(repo)?.is_candidate() {
                 let cfg = scoped_policy(Some(repo), None)?;
-                result.extend(privacy(&String::from_utf8_lossy(&data), "commit message", &cfg)?);
+                result.extend(privacy(
+                    &String::from_utf8_lossy(&data),
+                    "commit message",
+                    &cfg,
+                )?);
             }
             Ok(result)
         }
@@ -778,9 +807,10 @@ pub fn hook(repo: &Path, event: HookEvent, args: &[String], stdin: &[u8]) -> Res
             if args.len() < 2 {
                 return Err(GuardError::new("Push remote arguments are missing."));
             }
+            static HEX_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
             let stdin_text = String::from_utf8(stdin.to_vec())
                 .map_err(|_| GuardError::new("Push update format is invalid."))?;
-            let hex_re = Regex::new(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$").expect("valid regex");
+            let hex_re = cached_regex(&HEX_RE, r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")?;
             let mut updates = Vec::new();
             for line in stdin_text.lines() {
                 let fields: Vec<&str> = line.split_whitespace().collect();
@@ -789,7 +819,9 @@ pub fn hook(repo: &Path, event: HookEvent, args: &[String], stdin: &[u8]) -> Res
                 }
                 let local = fields[1];
                 let remote = fields[3];
-                if !hex_re.is_match(local).unwrap_or(false) || !hex_re.is_match(remote).unwrap_or(false) {
+                if !hex_re.is_match(local).unwrap_or(false)
+                    || !hex_re.is_match(remote).unwrap_or(false)
+                {
                     return Err(GuardError::new("Push object ID is invalid."));
                 }
                 updates.push((local.to_string(), remote.to_string()));
@@ -843,7 +875,12 @@ pub fn hook(repo: &Path, event: HookEvent, args: &[String], stdin: &[u8]) -> Res
     }
 }
 
-pub fn check_text(data: &[u8], label: &str, profile: Profile, config: &Policy) -> Result<Vec<Finding>> {
+pub fn check_text(
+    data: &[u8],
+    label: &str,
+    profile: Profile,
+    config: &Policy,
+) -> Result<Vec<Finding>> {
     let mut findings = scanner(None, ScanMode::Staged, None, Some(data), label)?;
     if profile.is_candidate() {
         findings.extend(privacy(&String::from_utf8_lossy(data), label, config)?);
@@ -919,16 +956,8 @@ const FIXES: &[(&str, &str)] = &[
         "readme-broken-link: fix or remove the broken local link or image path in the README.",
     ),
     (
-        "readme-missing-alt",
-        "readme-missing-alt: add descriptive alt text to every image in the README.",
-    ),
-    (
         "readme-oversized-asset",
         "readme-oversized-asset: compress the README asset under 3 MB or approve it with repo-guard approve-binary FILE --note REASON.",
-    ),
-    (
-        "readme-missing-dark-source",
-        "readme-missing-dark-source: add a <source media=\"(prefers-color-scheme: dark)\" srcset=\"...\"> inside <picture>.",
     ),
     (
         "github-description-em-dash",
@@ -988,16 +1017,16 @@ pub fn emit(findings: &[Finding], more: &str) -> bool {
     }
     for item in findings {
         if let Some(ref hint) = item.fix_hint
-            && !fix_keys.contains(item.rule.as_str()) {
-                println!("{}: {}", item.rule, hint);
-            }
+            && !fix_keys.contains(item.rule.as_str())
+        {
+            println!("{}: {}", item.rule, hint);
+        }
     }
     let has_credential = rules
         .iter()
         .any(|r| !fix_keys.contains(*r) && !no_approval.contains(*r) && !plugin_rules.contains(*r));
-    if has_credential
-        && let Some((_, cred_fix)) = FIXES.iter().find(|(k, _)| *k == "credential") {
-            println!("{cred_fix}");
-        }
+    if has_credential && let Some((_, cred_fix)) = FIXES.iter().find(|(k, _)| *k == "credential") {
+        println!("{cred_fix}");
+    }
     !findings.is_empty()
 }

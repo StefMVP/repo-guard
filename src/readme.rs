@@ -1,47 +1,65 @@
 use crate::check::binary_approved;
-use crate::process::{repo_guard_root, sha256_hex};
-use crate::types::{Finding, GuardError, Result, Severity};
+use crate::policy::{privacy, scoped_policy};
+use crate::process::{cached_regex, repo_guard_root, sha256_hex, which_bin};
+use crate::scanner::scanner;
+use crate::types::{Finding, GuardError, PluginFinding, Result, ScanMode, Severity};
 use base64::Engine;
-use chrono::Local;
 use fancy_regex::Regex;
-use serde_json::{json, Value};
+use jiff::ZonedDateTime;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 pub const MAX_README_ASSET_BYTES: usize = 3_000_000;
 
-/// Mechanical README lint checks (zero personal taste).
+#[derive(Debug, Deserialize)]
+struct DesignReadmeLintOutput {
+    #[serde(default)]
+    findings: Vec<PluginFinding>,
+}
+
+fn external_url_regex() -> Result<&'static Regex> {
+    static EXTERNAL_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    cached_regex(&EXTERNAL_RE, r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//|#)")
+}
+
+/// Security, privacy, and integrity checks for the repository README.
 /// Checks:
-/// 1. Broken local image/link targets (`readme-broken-link`)
-/// 2. Missing alt text (`readme-missing-alt`)
+/// 1. Missing README (`missing-readme`)
+/// 2. Broken local image/link targets (`readme-broken-link`)
 /// 3. Oversized unapproved local assets > 3 MB (`readme-oversized-asset`)
-/// 4. `<picture>` missing `prefers-color-scheme: dark` `<source>` (`readme-missing-dark-source`)
-/// 5. Checklist/testing/validation headings (`readme-checklist`)
-pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
+/// 4. Private terms and credentials via policy and Betterleaks
+/// 5. Optional design/editorial checks delegated to `design lint readme --json` when on PATH
+pub fn readme_check(repo: &Path, strict_public: bool) -> Result<Vec<Finding>> {
     let source = Source::new(repo, None);
     let Some((readme_name, text)) = source.readme()? else {
         return Ok(vec![Finding::new("missing-readme", "README.md", 0, "")]);
     };
 
+    static MD_IMG_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static MD_LINK_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static HTML_IMG_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static HTML_A_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static HTML_SOURCE_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static SRC_ATTR_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static SRCSET_ATTR_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    static HREF_ATTR_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+
     let mut findings = Vec::new();
-    let external_re = Regex::new(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//|#)").expect("valid regex");
-    let md_img_re = Regex::new(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+[^)]*)?\)").expect("valid regex");
-    let md_link_re = Regex::new(r"(?<!!)\[([^\]]*)\]\(([^)\s]+)(?:\s+[^)]*)?\)").expect("valid regex");
-    let html_img_re = Regex::new(r"(?i)<img\b[^>]*>").expect("valid regex");
-    let html_a_re = Regex::new(r"(?i)<a\b[^>]*>").expect("valid regex");
-    let html_source_re = Regex::new(r"(?i)<source\b[^>]*>").expect("valid regex");
-    let html_picture_re = Regex::new(r"(?is)<picture\b[^>]*>(.*?)</picture>").expect("valid regex");
-    let alt_attr_re = Regex::new(r#"(?i)\balt=["']([^"']*)["']"#).expect("valid regex");
-    let src_attr_re = Regex::new(r#"(?i)\bsrc=["']([^"']*)["']"#).expect("valid regex");
-    let srcset_attr_re = Regex::new(r#"(?i)\bsrcset=["']([^"']*)["']"#).expect("valid regex");
-    let href_attr_re = Regex::new(r#"(?i)\bhref=["']([^"']*)["']"#).expect("valid regex");
-    let dark_media_re = Regex::new(r"(?i)prefers-color-scheme:\s*dark").expect("valid regex");
-    let checklist_re =
-        Regex::new(r"(?i)^#{1,6}\s+(?:testing|tests|validation|release checklist)\s*$")
-            .expect("valid regex");
+    let external_re = external_url_regex()?;
+    let md_img_re = cached_regex(&MD_IMG_RE, r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+[^)]*)?\)")?;
+    let md_link_re = cached_regex(&MD_LINK_RE, r"(?<!!)\[([^\]]*)\]\(([^)\s]+)(?:\s+[^)]*)?\)")?;
+    let html_img_re = cached_regex(&HTML_IMG_RE, r"(?i)<img\b[^>]*>")?;
+    let html_a_re = cached_regex(&HTML_A_RE, r"(?i)<a\b[^>]*>")?;
+    let html_source_re = cached_regex(&HTML_SOURCE_RE, r"(?i)<source\b[^>]*>")?;
+    let src_attr_re = cached_regex(&SRC_ATTR_RE, r#"(?i)\bsrc=["']([^"']*)["']"#)?;
+    let srcset_attr_re = cached_regex(&SRCSET_ATTR_RE, r#"(?i)\bsrcset=["']([^"']*)["']"#)?;
+    let href_attr_re = cached_regex(&HREF_ATTR_RE, r#"(?i)\bhref=["']([^"']*)["']"#)?;
 
     let mut in_fence = false;
     let mut checked_assets: BTreeSet<String> = BTreeSet::new();
@@ -57,30 +75,16 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
             continue;
         }
 
-        if checklist_re.is_match(line).unwrap_or(false) {
-            findings.push(Finding::new("readme-checklist", &readme_name, line_no, ""));
-        }
-
         // Markdown images: ![alt](target)
         for caps in md_img_re.captures_iter(line).map_while(|m| m.ok()) {
-            let alt = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             let target = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            if alt.trim().is_empty() {
-                findings.push(
-                    Finding::new("readme-missing-alt", &readme_name, line_no, "").with_details(
-                        Severity::Error,
-                        format!("image missing alt text: {target}"),
-                        None,
-                    ),
-                );
-            }
             check_local_target(
                 repo,
                 &readme_name,
                 line_no,
                 target,
                 true,
-                &external_re,
+                external_re,
                 &mut checked_assets,
                 &mut findings,
             )?;
@@ -95,7 +99,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
                 line_no,
                 target,
                 false,
-                &external_re,
+                external_re,
                 &mut checked_assets,
                 &mut findings,
             )?;
@@ -104,13 +108,6 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
         // HTML <img> tags
         for mat in html_img_re.find_iter(line).map_while(|m| m.ok()) {
             let tag = mat.as_str();
-            let alt = alt_attr_re
-                .captures(tag)
-                .ok()
-                .flatten()
-                .and_then(|c| c.get(1))
-                .map(|m| m.as_str())
-                .unwrap_or("");
             let src = src_attr_re
                 .captures(tag)
                 .ok()
@@ -118,15 +115,6 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
                 .and_then(|c| c.get(1))
                 .map(|m| m.as_str())
                 .unwrap_or("");
-            if alt.trim().is_empty() {
-                findings.push(
-                    Finding::new("readme-missing-alt", &readme_name, line_no, "").with_details(
-                        Severity::Error,
-                        format!("image missing alt text: {src}"),
-                        None,
-                    ),
-                );
-            }
             if !src.is_empty() {
                 check_local_target(
                     repo,
@@ -134,7 +122,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
                     line_no,
                     src,
                     true,
-                    &external_re,
+                    external_re,
                     &mut checked_assets,
                     &mut findings,
                 )?;
@@ -160,7 +148,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
                         line_no,
                         target,
                         true,
-                        &external_re,
+                        external_re,
                         &mut checked_assets,
                         &mut findings,
                     )?;
@@ -180,7 +168,7 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
                         line_no,
                         target,
                         false,
-                        &external_re,
+                        external_re,
                         &mut checked_assets,
                         &mut findings,
                     )?;
@@ -189,22 +177,74 @@ pub fn readme_check(repo: &Path) -> Result<Vec<Finding>> {
         }
     }
 
-    // Multi-line <picture> check for missing dark-mode source
-    for caps in html_picture_re.captures_iter(&text).map_while(|m| m.ok()) {
-        let full = caps.get(0).unwrap();
-        let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        if !dark_media_re.is_match(inner).unwrap_or(false) {
-            let line_no = text[..full.start()].bytes().filter(|&b| b == b'\n').count() + 1;
-            findings.push(
-                Finding::new("readme-missing-dark-source", &readme_name, line_no, "").with_details(
-                    Severity::Warning,
-                    "picture element has no prefers-color-scheme: dark source",
-                    None,
-                ),
-            );
-        }
-    }
+    let config = scoped_policy(Some(repo), None)?;
+    findings.extend(scanner(
+        Some(repo),
+        ScanMode::Staged,
+        None,
+        Some(text.as_bytes()),
+        &readme_name,
+    )?);
+    findings.extend(privacy(&text, &readme_name, &config)?);
+    findings.extend(run_design_readme_lint(repo, &readme_name, strict_public)?);
 
+    Ok(findings)
+}
+
+fn run_design_readme_lint(
+    repo: &Path,
+    readme_name: &str,
+    strict_public: bool,
+) -> Result<Vec<Finding>> {
+    let Some(design_bin) = which_bin("design") else {
+        return Ok(Vec::new());
+    };
+    let readme_path = repo.join(readme_name);
+    let mut cmd = Command::new(design_bin);
+    cmd.args(["lint", "readme"])
+        .arg(&readme_path)
+        .arg("--json")
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if strict_public {
+        cmd.arg("--strict-public");
+    }
+    let output = cmd
+        .output()
+        .map_err(|err| GuardError::new(format!("design lint readme failed to start: {err}")))?;
+    let code = output.status.code().unwrap_or(-1);
+    if code != 0 && code != 1 {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(GuardError::new(format!(
+            "design lint readme failed (exit {code}): {stderr}"
+        )));
+    }
+    let parsed: DesignReadmeLintOutput = serde_json::from_slice(&output.stdout).map_err(|err| {
+        GuardError::new(format!("design lint readme returned invalid JSON: {err}"))
+    })?;
+    let canon_repo = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let mut findings = Vec::new();
+    for item in parsed.findings {
+        // Broken local links are already reported by repo-guard as `readme-broken-link`.
+        if item.rule == "readme/broken-link" {
+            continue;
+        }
+        let item_path = Path::new(&item.file);
+        let rel_path = item_path
+            .strip_prefix(repo)
+            .or_else(|_| item_path.strip_prefix(&canon_repo))
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| readme_name.to_string());
+        findings.push(
+            Finding::new(item.rule, rel_path, item.line, "").with_details(
+                item.severity,
+                item.message,
+                item.fix_hint,
+            ),
+        );
+    }
     Ok(findings)
 }
 
@@ -284,19 +324,31 @@ fn git_preview(repo: &Path, args: &[&str], check: bool) -> Result<std::process::
 }
 
 fn preview_github_name(repo: &Path) -> Result<String> {
+    static GH_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
     let out = git_preview(repo, &["remote", "get-url", "origin"], false)?;
     let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let re = Regex::new(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$").expect("valid regex");
-    let caps = re
-        .captures(&url)
-        .ok()
-        .flatten()
-        .ok_or_else(|| GuardError::new(format!("{}: origin is not a GitHub repository", repo.display())))?;
-    Ok(caps.get(1).unwrap().as_str().to_string())
+    let re = cached_regex(&GH_RE, r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$")?;
+    let caps = re.captures(&url).ok().flatten().ok_or_else(|| {
+        GuardError::new(format!(
+            "{}: origin is not a GitHub repository",
+            repo.display()
+        ))
+    })?;
+    let name = caps.get(1).ok_or_else(|| {
+        GuardError::new(format!(
+            "{}: origin is not a GitHub repository",
+            repo.display()
+        ))
+    })?;
+    Ok(name.as_str().to_string())
 }
 
 fn default_ref(repo: &Path) -> Result<Option<String>> {
-    let res = git_preview(repo, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], false)?;
+    let res = git_preview(
+        repo,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        false,
+    )?;
     if res.status.success() {
         let s = String::from_utf8_lossy(&res.stdout).trim().to_string();
         return Ok(Some(s.strip_prefix("refs/").unwrap_or(&s).to_string()));
@@ -312,6 +364,7 @@ fn default_ref(repo: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
+#[derive(Debug)]
 pub struct Source<'a> {
     repo: &'a Path,
     git_ref: Option<&'a str>,
@@ -361,9 +414,10 @@ impl<'a> Source<'a> {
         });
         for name in names {
             if name.to_lowercase().starts_with("readme")
-                && let Some(bytes) = self.read(&name)? {
-                    return Ok(Some((name, String::from_utf8_lossy(&bytes).to_string())));
-                }
+                && let Some(bytes) = self.read(&name)?
+            {
+                return Ok(Some((name, String::from_utf8_lossy(&bytes).to_string())));
+            }
         }
         Ok(None)
     }
@@ -391,15 +445,46 @@ fn render_markdown(gh: &str, text: &str, context: &str) -> Result<String> {
 }
 
 pub fn theme_html(html: &str, theme: &str) -> String {
-    let other = if theme == "dark" { "light" } else { "dark" };
-    let picture_re = Regex::new(r"(?is)<picture\b[^>]*>(.*?)</picture>").expect("valid regex");
-    let source_re = Regex::new(r"(?i)<source\b[^>]*>").expect("valid regex");
-    let img_re = Regex::new(r"(?i)<img\b[^>]*>").expect("valid regex");
-    let media_re = Regex::new(r#"media="([^"]*)""#).expect("valid regex");
-    let srcset_re = Regex::new(r#"srcset="([^"]*)""#).expect("valid regex");
-    let src_re = Regex::new(r#"\bsrc="[^"]*""#).expect("valid regex");
+    static PICTURE_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static SOURCE_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static IMG_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static MEDIA_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static SRCSET_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static SRC_RE: OnceLock<Option<Regex>> = OnceLock::new();
 
-    let step1 = replace_all_fancy(&picture_re, html, |caps| {
+    let (
+        Some(picture_re),
+        Some(source_re),
+        Some(img_re),
+        Some(media_re),
+        Some(srcset_re),
+        Some(src_re),
+    ) = (
+        PICTURE_RE
+            .get_or_init(|| Regex::new(r"(?is)<picture\b[^>]*>(.*?)</picture>").ok())
+            .as_ref(),
+        SOURCE_RE
+            .get_or_init(|| Regex::new(r"(?i)<source\b[^>]*>").ok())
+            .as_ref(),
+        IMG_RE
+            .get_or_init(|| Regex::new(r"(?i)<img\b[^>]*>").ok())
+            .as_ref(),
+        MEDIA_RE
+            .get_or_init(|| Regex::new(r#"media="([^"]*)""#).ok())
+            .as_ref(),
+        SRCSET_RE
+            .get_or_init(|| Regex::new(r#"srcset="([^"]*)""#).ok())
+            .as_ref(),
+        SRC_RE
+            .get_or_init(|| Regex::new(r#"\bsrc="[^"]*""#).ok())
+            .as_ref(),
+    )
+    else {
+        return html.to_string();
+    };
+
+    let other = if theme == "dark" { "light" } else { "dark" };
+    let step1 = replace_all_fancy(picture_re, html, |caps| {
         let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         let mut chosen: Option<String> = None;
         for tag in source_re.find_iter(inner).map_while(|m| m.ok()) {
@@ -419,28 +504,31 @@ pub fn theme_html(html: &str, theme: &str) -> String {
             if let (Some(m), Some(s)) = (media, srcset)
                 && m.replace("  ", " ")
                     .contains(&format!("prefers-color-scheme: {theme}"))
-                    && chosen.is_none()
-                {
-                    chosen = s
-                        .split(',')
-                        .next()
-                        .and_then(|p| p.split_whitespace().next())
-                        .map(|p| p.to_string());
-                }
+                && chosen.is_none()
+            {
+                chosen = s
+                    .split(',')
+                    .next()
+                    .and_then(|p| p.split_whitespace().next())
+                    .map(|p| p.to_string());
+            }
         }
-        let without_sources = replace_all_fancy(&source_re, inner, |_| String::new());
+        let without_sources = replace_all_fancy(source_re, inner, |_| String::new());
         if let Some(ch) = chosen {
             let mut replaced = false;
-            replace_all_fancy(&img_re, &without_sources, |img_caps| {
-                let tag = img_caps.get(0).unwrap().as_str();
+            replace_all_fancy(img_re, &without_sources, |img_caps| {
+                let tag = img_caps.get(0).map(|m| m.as_str()).unwrap_or("");
                 if replaced {
                     return tag.to_string();
                 }
                 replaced = true;
                 let mut src_done = false;
-                replace_all_fancy(&src_re, tag, |s_caps| {
+                replace_all_fancy(src_re, tag, |s_caps| {
                     if src_done {
-                        return s_caps.get(0).unwrap().as_str().to_string();
+                        return s_caps
+                            .get(0)
+                            .map(|m| m.as_str().to_string())
+                            .unwrap_or_default();
                     }
                     src_done = true;
                     format!("src=\"{ch}\"")
@@ -452,8 +540,8 @@ pub fn theme_html(html: &str, theme: &str) -> String {
     });
 
     let hide_marker = format!("#gh-{other}-mode-only\"");
-    replace_all_fancy(&img_re, &step1, |caps| {
-        let tag = caps.get(0).unwrap().as_str();
+    replace_all_fancy(img_re, &step1, |caps| {
+        let tag = caps.get(0).map(|m| m.as_str()).unwrap_or("");
         if tag.contains(&hide_marker) {
             String::new()
         } else {
@@ -503,15 +591,20 @@ pub fn localize(
     images: &mut BTreeMap<String, String>,
     mut sizes: Option<&mut BTreeMap<String, usize>>,
 ) -> Result<String> {
-    let attr_re = Regex::new(r#"(?i)\b(src|srcset|href)="([^"]*)""#).expect("valid regex");
-    let external_re = Regex::new(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//|#)").expect("valid regex");
+    static ATTR_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    let attr_re = cached_regex(&ATTR_RE, r#"(?i)\b(src|srcset|href)="([^"]*)""#)?;
+    let external_re = external_url_regex()?;
 
     let mut out = String::with_capacity(html.len());
     let mut last = 0usize;
     for caps in attr_re.captures_iter(html).map_while(|m| m.ok()) {
-        let full = caps.get(0).unwrap();
-        let key = caps.get(1).unwrap().as_str();
-        let value = caps.get(2).unwrap().as_str();
+        let (Some(full), Some(key_match), Some(val_match)) =
+            (caps.get(0), caps.get(1), caps.get(2))
+        else {
+            continue;
+        };
+        let key = key_match.as_str();
+        let value = val_match.as_str();
         out.push_str(&html[last..full.start()]);
         last = full.end();
 
@@ -553,39 +646,8 @@ pub fn localize(
     Ok(out)
 }
 
-pub fn layout_warnings(html: &str, sizes: &BTreeMap<String, usize>) -> Vec<String> {
-    let img_re = Regex::new(r"(?i)<img\b[^>]*>").expect("valid regex");
-    let alt_re = Regex::new(r#"\balt="([^"]*)""#).expect("valid regex");
-    let src_re = Regex::new(r#"\bsrc="([^"]*)""#).expect("valid regex");
-    let picture_re = Regex::new(r"(?is)<picture\b[^>]*>(.*?)</picture>").expect("valid regex");
-    let dark_re = Regex::new(r"prefers-color-scheme:\s*dark").expect("valid regex");
-
+pub fn layout_warnings(sizes: &BTreeMap<String, usize>) -> Vec<String> {
     let mut warnings = Vec::new();
-    for mat in img_re.find_iter(html).map_while(|m| m.ok()) {
-        let tag = mat.as_str();
-        let alt = alt_re
-            .captures(tag)
-            .ok()
-            .flatten()
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str());
-        let src = src_re
-            .captures(tag)
-            .ok()
-            .flatten()
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str());
-        if alt.map(|a| a.trim().is_empty()).unwrap_or(true) {
-            let label = src.unwrap_or(&tag[..tag.len().min(60)]);
-            warnings.push(format!("no alt text: {label}"));
-        }
-    }
-    for caps in picture_re.captures_iter(html).map_while(|m| m.ok()) {
-        let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        if !dark_re.is_match(inner).unwrap_or(false) {
-            warnings.push("picture with no dark source".to_string());
-        }
-    }
     for (path, size) in sizes {
         if *size > MAX_README_ASSET_BYTES {
             let mb = *size as f64 / 1e6;
@@ -603,6 +665,7 @@ fn render_version(
     gh: &str,
     images: &mut BTreeMap<String, String>,
 ) -> Result<Option<Value>> {
+    static MISSING_RE: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
     let source = Source::new(repo, git_ref);
     let Some((readme, text)) = source.readme()? else {
         return Ok(None);
@@ -627,7 +690,7 @@ fn render_version(
         images,
         Some(&mut sizes),
     )?;
-    let missing_re = Regex::new(r#"data-missing="([^"]*)""#).expect("valid regex");
+    let missing_re = cached_regex(&MISSING_RE, r#"data-missing="([^"]*)""#)?;
     let combined = format!("{light}{dark}");
     let mut missing: BTreeSet<String> = BTreeSet::new();
     for caps in missing_re.captures_iter(&combined).map_while(|m| m.ok()) {
@@ -635,7 +698,7 @@ fn render_version(
             missing.insert(m.as_str().to_string());
         }
     }
-    let warnings = layout_warnings(&html, &sizes);
+    let warnings = layout_warnings(&sizes);
     Ok(Some(json!({
         "readme": readme,
         "text": text,
@@ -663,11 +726,10 @@ pub fn preview(repos: &[PathBuf], output: &Path, gh: &str) -> Result<Value> {
         )
         .trim()
         .to_string();
-        let dirty = !String::from_utf8_lossy(
-            &git_preview(&repo, &["status", "--porcelain"], true)?.stdout,
-        )
-        .trim()
-        .is_empty();
+        let dirty =
+            !String::from_utf8_lossy(&git_preview(&repo, &["status", "--porcelain"], true)?.stdout)
+                .trim()
+                .is_empty();
         let base = default_ref(&repo)?;
         let links = base
             .as_deref()
@@ -680,9 +742,11 @@ pub fn preview(repos: &[PathBuf], output: &Path, gh: &str) -> Result<Value> {
             None => None,
         };
         if let (Some(c), Some(n)) = (&cur_ver, &new_ver)
-            && c.get("text") == n.get("text") && c.get("light") == n.get("light") {
-                cur_ver = None;
-            }
+            && c.get("text") == n.get("text")
+            && c.get("light") == n.get("light")
+        {
+            cur_ver = None;
+        }
         entries.push(json!({
             "name": name,
             "path": repo.to_string_lossy(),
@@ -704,7 +768,7 @@ pub fn preview(repos: &[PathBuf], output: &Path, gh: &str) -> Result<Value> {
         "css": { "light": light_css, "dark": dark_css },
     }))?
     .replace("</", "<\\/");
-    let stamp = Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let stamp = ZonedDateTime::now().strftime("%Y-%m-%d %H:%M").to_string();
     let html_doc = PREVIEW_TEMPLATE
         .replace("__DATA__", &data)
         .replace("__STAMP__", &stamp);
@@ -748,7 +812,9 @@ where
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
     for caps in re.captures_iter(text).map_while(|m| m.ok()) {
-        let m = caps.get(0).unwrap();
+        let Some(m) = caps.get(0) else {
+            continue;
+        };
         out.push_str(&text[last..m.start()]);
         out.push_str(&replacer(&caps));
         last = m.end();
