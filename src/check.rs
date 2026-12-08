@@ -936,6 +936,10 @@ const FIXES: &[(&str, &str)] = &[
         "private-name: remove the name. For a public product name of this repository, add it to [public_terms] in the policy. For a reviewed public Git author, use approve-finding.",
     ),
     (
+        "private-repo-url",
+        "private-repo-url: remove the repository link. For a reviewed public repository under private_repo_owner, add its OWNER/REPO name to public_repositories in policy.toml.",
+    ),
+    (
         "binary-review",
         "binary-review: inspect the file, then run repo-guard approve-binary FILE --note REASON.",
     ),

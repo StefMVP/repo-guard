@@ -47,6 +47,8 @@ pub struct Policy {
     #[serde(default)]
     pub public_terms: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    pub public_repositories: Vec<String>,
+    #[serde(default)]
     pub public_authors: Vec<PublicAuthor>,
     #[serde(default)]
     pub public_repository: Option<String>,
@@ -232,8 +234,24 @@ impl PrivacyScanner {
         let own_repos = [&config.public_repository, &config.current_repository]
             .into_iter()
             .flatten()
+            .map(String::as_str)
+            .chain(config.public_repositories.iter().map(String::as_str))
+            .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|r| format!("github.com/{}", r.to_lowercase()))
+            .map(|r| {
+                let lower = r.to_lowercase();
+                let trimmed = lower
+                    .strip_prefix("https://")
+                    .or_else(|| lower.strip_prefix("http://"))
+                    .unwrap_or(&lower)
+                    .trim_end_matches('/');
+                let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+                if trimmed.starts_with("github.com/") {
+                    trimmed.to_string()
+                } else {
+                    format!("github.com/{trimmed}")
+                }
+            })
             .collect();
         Ok(Self { rules, own_repos })
     }

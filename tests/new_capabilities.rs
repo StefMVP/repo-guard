@@ -1131,3 +1131,82 @@ fn cli_version_flag_succeeds_and_prints_package_version() {
         "missing package version in: {stdout}"
     );
 }
+
+#[test]
+fn public_repositories_policy_allows_exact_reviewed_urls_and_still_blocks_unlisted() {
+    let env = Env::new();
+    let policy_path = env.config_dir.join("policy.toml");
+    let mut policy = fs::read_to_string(&policy_path).unwrap();
+    policy.push_str("\npublic_repositories = [\"example-owner/public-tool\"]\n");
+    fs::write(&policy_path, policy).unwrap();
+
+    let repo = env.make_repo("profile");
+    env.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example-owner/profile.git",
+        ],
+    );
+    fs::write(
+        repo.join("README.md"),
+        "Reviewed public tool: https://github.com/example-owner/public-tool\nClone: https://github.com/example-owner/public-tool.git\n",
+    )
+    .unwrap();
+    env.git(&repo, &["add", "README.md"]);
+
+    let allowed_out = Command::new(&env.bin)
+        .args([
+            "check",
+            "--repo",
+            &repo.to_string_lossy(),
+            "--mode",
+            "tracked",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .output()
+        .unwrap();
+    let allowed_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&allowed_out.stdout),
+        String::from_utf8_lossy(&allowed_out.stderr)
+    );
+    assert!(
+        !allowed_text.contains("private-repo-url"),
+        "reviewed public repository URL should be allowed: {allowed_text}"
+    );
+
+    // Prefix-similar or unlisted repos under private_repo_owner MUST still be blocked.
+    fs::write(
+        repo.join("README.md"),
+        "Prefix lookalike: https://github.com/example-owner/public-tool-private\nSecret: https://github.com/example-owner/secret-repo\n",
+    )
+    .unwrap();
+    env.git(&repo, &["add", "README.md"]);
+
+    let blocked_out = Command::new(&env.bin)
+        .args([
+            "check",
+            "--repo",
+            &repo.to_string_lossy(),
+            "--mode",
+            "tracked",
+        ])
+        .env("REPO_GUARD_CONFIG", &env.config_dir)
+        .env("REPO_GUARD_STATE", &env.state_dir)
+        .output()
+        .unwrap();
+    let blocked_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&blocked_out.stdout),
+        String::from_utf8_lossy(&blocked_out.stderr)
+    );
+    assert!(
+        blocked_text.contains("private-repo-url: README.md:1")
+            && blocked_text.contains("private-repo-url: README.md:2"),
+        "unlisted and prefix-lookalike repos must still fail: {blocked_text}"
+    );
+}
