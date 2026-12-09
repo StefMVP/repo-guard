@@ -2,7 +2,7 @@ use crate::policy::{
     MAX_STAGED_BYTES, Policy, PrivacyScanner, privacy, privacy_history, root_ignored_local,
     scoped_policy, sensitive_name,
 };
-use crate::process::{cached_regex, git, load_json, repo_profile, run, sha256_hex, state_dir};
+use crate::process::{approvals_dir, cached_regex, git, load_json, repo_profile, run, sha256_hex};
 use crate::scanner::{binary, scanner};
 use crate::types::{Finding, GuardError, HookEvent, Profile, Result, ScanMode};
 use fancy_regex::Regex;
@@ -28,7 +28,7 @@ pub struct AuthorApprovalRecord {
 
 pub fn binary_approved(repo: &Path, blob_sha256: &str) -> Result<bool> {
     let map: BTreeMap<String, serde_json::Value> =
-        load_json(&state_dir(repo)?.join("binary-reviews.json"))?.unwrap_or_default();
+        load_json(&approvals_dir(repo)?.join("binary-reviews.json"))?.unwrap_or_default();
     Ok(map.contains_key(blob_sha256))
 }
 
@@ -158,7 +158,7 @@ pub fn author_findings(
         return Err(GuardError::new("Cannot read Git author fields completely."));
     }
     let approvals: BTreeMap<String, AuthorApprovalRecord> =
-        load_json(&state_dir(repo)?.join("author-approvals.json"))?.unwrap_or_default();
+        load_json(&approvals_dir(repo)?.join("author-approvals.json"))?.unwrap_or_default();
     let scanner = PrivacyScanner::compile(config)?;
     let mut output = Vec::new();
     let mut identities = HashMap::new();
@@ -718,7 +718,7 @@ pub fn pushed_blob_findings(repo: &Path, revisions: &[String]) -> Result<Vec<Fin
         return Ok(Vec::new());
     }
     let approved: BTreeMap<String, serde_json::Value> =
-        load_json(&state_dir(repo)?.join("binary-reviews.json"))?.unwrap_or_default();
+        load_json(&approvals_dir(repo)?.join("binary-reviews.json"))?.unwrap_or_default();
     let mut batch_req = to_read.join("\n");
     batch_req.push('\n');
     let batch_out = run(

@@ -84,6 +84,8 @@ email = "123+public@users.noreply.github.com"
 | Audits, reviews and approvals | `~/.local/state/repo-guard/` | `REPO_GUARD_STATE` or `XDG_STATE_HOME` |
 | Scanner binary | `~/.local/share/repo-guard/betterleaks-1.9.0` | `REPO_GUARD_BINARY` |
 
+Approvals (`approve-finding`, `approve-binary`, author approvals) are keyed by the `origin` URL. All clones, worktrees and land mirrors of one repository on this host share them. A repository without `origin` keeps them per clone. Audits and reviews stay per clone. On first use, approvals under the old per-clone key move to the shared key; the old file stays as `<name>.migrated`.
+
 <details>
 <summary><b>Profiles and hooks</b></summary>
 
