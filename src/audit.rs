@@ -4,9 +4,9 @@ use crate::check::{
 };
 use crate::policy::{Policy, privacy, scoped_policy};
 use crate::process::{
-    cached_regex, cli_path, ensure_state_dir, gh_json, git, git_allowed, github_name, load_json,
-    policy_hash, repo_profile, require_clean, require_git_hooks, run, save_json, sha256_hex,
-    shell_join, skill_dir, state_dir,
+    approvals_dir, cached_regex, cli_path, ensure_approvals_dir, ensure_state_dir, gh_json, git,
+    git_allowed, github_name, load_json, merge_approvals, policy_hash, repo_profile, require_clean,
+    require_git_hooks, run, save_json, sha256_hex, shell_join, skill_dir, state_dir,
 };
 use crate::report;
 use crate::scanner::scanner;
@@ -469,7 +469,6 @@ pub fn github_surface(repo: &Path) -> Result<Value> {
 }
 
 pub fn snapshot(repo: &Path, surface: &Value) -> Result<String> {
-    let state = state_dir(repo)?;
     let head = git(repo, &["rev-parse", "HEAD"])?;
     let refs = git(repo, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
     let pub_repo = git_allowed(
@@ -478,9 +477,12 @@ pub fn snapshot(repo: &Path, surface: &Value) -> Result<String> {
         &[0, 1],
     )?;
     let p_hash = policy_hash()?;
-    let ex: Value = load_json(&state.join("scanner-exceptions.json"))?.unwrap_or_else(|| json!({}));
-    let bin: Value = load_json(&state.join("binary-reviews.json"))?.unwrap_or_else(|| json!({}));
-    let auth: Value = load_json(&state.join("author-approvals.json"))?.unwrap_or_else(|| json!({}));
+    let ex: Value = load_json(&approvals_dir(repo)?.join("scanner-exceptions.json"))?
+        .unwrap_or_else(|| json!({}));
+    let bin: Value =
+        load_json(&approvals_dir(repo)?.join("binary-reviews.json"))?.unwrap_or_else(|| json!({}));
+    let auth: Value = load_json(&approvals_dir(repo)?.join("author-approvals.json"))?
+        .unwrap_or_else(|| json!({}));
 
     let parts: Vec<Vec<u8>> = vec![
         head,
@@ -928,7 +930,7 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
         })
         .collect();
     let stored_approvals: BTreeMap<String, AuthorApprovalRecord> =
-        load_json(&state_dir(repo)?.join("author-approvals.json"))?.unwrap_or_default();
+        load_json(&approvals_dir(repo)?.join("author-approvals.json"))?.unwrap_or_default();
     for rec in stored_approvals.values() {
         approved.push(rec.identity.clone());
     }
@@ -1058,7 +1060,7 @@ pub fn prepare(repo: &Path, local_only: bool, target: Option<&str>) -> Result<Va
     }
     if !binary_paths.is_empty() {
         let approved_bins: BTreeMap<String, Value> =
-            load_json(&state_dir(repo)?.join("binary-reviews.json"))?.unwrap_or_default();
+            load_json(&approvals_dir(repo)?.join("binary-reviews.json"))?.unwrap_or_default();
         let mut oids = Vec::new();
         let mut oid_set = HashSet::new();
         for item in &binary_paths {
@@ -1297,7 +1299,7 @@ pub fn review(repo: &Path, decision: ReviewDecision, report_path: &Path) -> Resu
 }
 
 pub fn approve_binary(repo: &Path, files: &[PathBuf], note: &str) -> Result<ApprovalKind> {
-    let state_file = state_dir(repo)?.join("binary-reviews.json");
+    let state_file = approvals_dir(repo)?.join("binary-reviews.json");
     let mut records: BTreeMap<String, Value> = load_json(&state_file)?.unwrap_or_default();
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     for item in files {
@@ -1315,7 +1317,7 @@ pub fn approve_binary(repo: &Path, files: &[PathBuf], note: &str) -> Result<Appr
         records.insert(sha256_hex(&blob), json!({"path": posix, "note": note}));
     }
     save_json(
-        &ensure_state_dir(repo)?.join("binary-reviews.json"),
+        &ensure_approvals_dir(repo)?.join("binary-reviews.json"),
         &records,
     )?;
     println!(
@@ -1356,13 +1358,13 @@ pub fn approve_finding(repo: &Path, fingerprint: &str, note: &str) -> Result<App
             ));
         }
         let mut records: BTreeMap<String, Value> =
-            load_json(&state.join("author-approvals.json"))?.unwrap_or_default();
+            load_json(&approvals_dir(repo)?.join("author-approvals.json"))?.unwrap_or_default();
         records.insert(
             fingerprint.to_string(),
             json!({"identity": identity, "note": note}),
         );
         save_json(
-            &ensure_state_dir(repo)?.join("author-approvals.json"),
+            &ensure_approvals_dir(repo)?.join("author-approvals.json"),
             &records,
         )?;
         println!(
@@ -1387,13 +1389,13 @@ pub fn approve_finding(repo: &Path, fingerprint: &str, note: &str) -> Result<App
         ));
     }
     let mut records: BTreeMap<String, Value> =
-        load_json(&state.join("scanner-exceptions.json"))?.unwrap_or_default();
+        load_json(&approvals_dir(repo)?.join("scanner-exceptions.json"))?.unwrap_or_default();
     records.insert(
         fingerprint.to_string(),
         json!({"rule": item.rule, "path": item.path, "note": note}),
     );
     save_json(
-        &ensure_state_dir(repo)?.join("scanner-exceptions.json"),
+        &ensure_approvals_dir(repo)?.join("scanner-exceptions.json"),
         &records,
     )?;
     println!("Recorded an exception for that exact value, rule and source. Run the audit again.");
@@ -1587,6 +1589,7 @@ fn resolve_promote_plan(repo: &Path, archive: Option<&Path>) -> Result<(PathBuf,
 fn promote_checkout(repo: &Path, orig_repo: &Path, archive_dest: &Path) -> Result<()> {
     let canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     let old_state = state_dir(&canon)?;
+    let old_approvals = approvals_dir(&canon)?;
     let orig_parent = orig_repo
         .parent()
         .ok_or_else(|| GuardError::new("Cannot determine parent directory for promotion."))?;
@@ -1620,23 +1623,12 @@ fn promote_checkout(repo: &Path, orig_repo: &Path, archive_dest: &Path) -> Resul
         )));
     }
 
-    let mut new_state_opt: Option<PathBuf> = None;
-    for file in [
-        "binary-reviews.json",
-        "scanner-exceptions.json",
-        "author-approvals.json",
-        "clean-source.json",
-    ] {
-        let src = old_state.join(file);
-        if src.is_file() {
-            let new_state = match new_state_opt {
-                Some(ref dir) => dir,
-                None => new_state_opt.insert(ensure_state_dir(orig_repo)?),
-            };
-            let dst = new_state.join(file);
-            fs::copy(&src, &dst)?;
-            let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o600));
-        }
+    merge_approvals(&old_approvals, &approvals_dir(orig_repo)?)?;
+    let src = old_state.join("clean-source.json");
+    if src.is_file() {
+        let dst = ensure_state_dir(orig_repo)?.join("clean-source.json");
+        fs::copy(&src, &dst)?;
+        let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o600));
     }
 
     enable(orig_repo, Profile::Candidate, false)?;

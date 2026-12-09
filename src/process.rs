@@ -159,13 +159,8 @@ pub fn repo_root(repo: &Path) -> Result<PathBuf> {
     Ok(path.canonicalize().unwrap_or(path))
 }
 
-pub fn state_dir(repo: &Path) -> Result<PathBuf> {
-    let out = git(
-        repo,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let identity = String::from_utf8_lossy(&out).trim().to_string();
-    let base = env::var("REPO_GUARD_STATE")
+fn state_base() -> PathBuf {
+    env::var("REPO_GUARD_STATE")
         .ok()
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -176,11 +171,25 @@ pub fn state_dir(repo: &Path) -> Result<PathBuf> {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home_dir().join(".local/state"));
             xdg.join("repo-guard")
-        });
+        })
+}
+
+fn state_key(identity: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(identity.as_bytes());
     let digest = hex::encode(hasher.finalize());
-    Ok(base.join(&digest[..20]))
+    digest[..20].to_string()
+}
+
+/// Per-clone state (audits, reviews, reports), keyed by the Git common dir.
+/// A checkout and its worktrees share it; other clones do not.
+pub fn state_dir(repo: &Path) -> Result<PathBuf> {
+    let out = git(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let identity = String::from_utf8_lossy(&out).trim().to_string();
+    Ok(state_base().join(state_key(&identity)))
 }
 
 pub fn ensure_state_dir(repo: &Path) -> Result<PathBuf> {
@@ -188,6 +197,126 @@ pub fn ensure_state_dir(repo: &Path) -> Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     Ok(dir)
+}
+
+/// Approval files. Each record approves exact content, so all clones of one
+/// repository on this host can share them.
+pub const APPROVAL_FILES: [&str; 3] = [
+    "binary-reviews.json",
+    "scanner-exceptions.json",
+    "author-approvals.json",
+];
+
+/// Normalize a remote URL so that the forms that name one repository give one
+/// value: `git@host:o/r.git`, `ssh://git@host/o/r` and `https://host/o/r.git`
+/// all give `host/o/r`. Local paths give a canonical absolute path.
+pub fn normalize_remote(url: &str, base: &Path) -> String {
+    let url = url.trim();
+    let local = |path: &str| -> String {
+        let raw = Path::new(path);
+        let joined = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            base.join(raw)
+        };
+        let canon = joined.canonicalize().unwrap_or(joined);
+        let text = canon.to_string_lossy();
+        let text = text.trim_end_matches('/');
+        format!("file:{}", text.strip_suffix(".git").unwrap_or(text))
+    };
+    let network = |host: &str, path: &str| -> String {
+        let host = host.rsplit('@').next().unwrap_or(host);
+        let host = host.split(':').next().unwrap_or(host);
+        let path = path.trim_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        format!("{host}/{path}").to_lowercase()
+    };
+    if let Some((scheme, rest)) = url.split_once("://") {
+        if scheme.eq_ignore_ascii_case("file") {
+            return local(rest);
+        }
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        return network(host, path);
+    }
+    // scp-like syntax: a colon before any slash.
+    if let Some(colon) = url.find(':')
+        && colon > 0
+        && !url[..colon].contains('/')
+    {
+        return network(&url[..colon], &url[colon + 1..]);
+    }
+    local(url)
+}
+
+fn remote_identity(repo: &Path) -> Result<Option<String>> {
+    let out = git_allowed(repo, &["config", "--get", "remote.origin.url"], &[0, 1])?;
+    let url = String::from_utf8_lossy(&out).trim().to_string();
+    if url.is_empty() {
+        return Ok(None);
+    }
+    let base = git(repo, &["rev-parse", "--path-format=absolute", "--git-dir"])?;
+    let base = PathBuf::from(String::from_utf8_lossy(&base).trim());
+    Ok(Some(normalize_remote(&url, &base)))
+}
+
+/// Approval state, keyed by the normalized `origin` URL, so that every clone,
+/// worktree and land mirror of one repository on this host shares it.
+/// A repository without `origin` uses its per-clone `state_dir`.
+/// Approvals under the old per-clone key move here on first use.
+pub fn approvals_dir(repo: &Path) -> Result<PathBuf> {
+    let legacy = state_dir(repo)?;
+    let Some(identity) = remote_identity(repo)? else {
+        return Ok(legacy);
+    };
+    let dir = state_base().join(state_key(&format!("remote\0{identity}")));
+    migrate_approvals(&legacy, &dir)?;
+    Ok(dir)
+}
+
+pub fn ensure_approvals_dir(repo: &Path) -> Result<PathBuf> {
+    let dir = approvals_dir(repo)?;
+    fs::create_dir_all(&dir)?;
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    Ok(dir)
+}
+
+/// Merge approval records from `from` into `to`. Records already in `to` win.
+pub fn merge_approvals(from: &Path, to: &Path) -> Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    for file in APPROVAL_FILES {
+        let Some(old): Option<BTreeMap<String, serde_json::Value>> = load_json(&from.join(file))?
+        else {
+            continue;
+        };
+        let target = to.join(file);
+        let current: BTreeMap<String, serde_json::Value> = load_json(&target)?.unwrap_or_default();
+        let mut merged = old;
+        merged.extend(current.clone());
+        if merged != current {
+            save_json(&target, &merged)?;
+        }
+    }
+    Ok(())
+}
+
+/// One-time move of per-clone approvals into the shared key. The old file is
+/// kept as `<name>.migrated`: nothing is lost and it is not merged again.
+fn migrate_approvals(legacy: &Path, dir: &Path) -> Result<()> {
+    if legacy == dir || !APPROVAL_FILES.iter().any(|f| legacy.join(f).is_file()) {
+        return Ok(());
+    }
+    merge_approvals(legacy, dir)?;
+    for file in APPROVAL_FILES {
+        let src = legacy.join(file);
+        if let Err(err) = fs::rename(&src, legacy.join(format!("{file}.migrated")))
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err.into());
+        }
+    }
+    Ok(())
 }
 
 pub fn which_bin(name: &str) -> Option<PathBuf> {
@@ -435,5 +564,35 @@ mod tests {
         assert_eq!(out.stdout.len(), payload.len());
         assert_eq!(out.stdout, payload);
         Ok(())
+    }
+
+    #[test]
+    fn remote_forms_of_one_repository_normalize_to_one_identity() {
+        let base = Path::new("/nonexistent-base");
+        for url in [
+            "https://github.com/Example-Owner/demo.git",
+            "https://github.com/example-owner/demo",
+            "https://token@github.com/Example-Owner/demo.git/",
+            "git@github.com:Example-Owner/demo.git",
+            "ssh://git@github.com:22/Example-Owner/demo",
+        ] {
+            assert_eq!(
+                normalize_remote(url, base),
+                "github.com/example-owner/demo",
+                "{url}"
+            );
+        }
+        assert_ne!(
+            normalize_remote("https://github.com/other/demo", base),
+            normalize_remote("https://github.com/example-owner/demo", base)
+        );
+        assert_eq!(
+            normalize_remote("/srv/git/demo.git", base),
+            normalize_remote("file:///srv/git/demo", base)
+        );
+        assert_eq!(
+            normalize_remote("../demo.git", Path::new("/srv/git/x")),
+            "file:/srv/git/x/../demo"
+        );
     }
 }

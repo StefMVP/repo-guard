@@ -1,6 +1,6 @@
 use crate::process::{
-    BETTERLEAKS_VERSION, cli_path, config_dir, examples_dir, home_dir, is_executable, load_json,
-    run, sha256_hex, shell_join, skill_dir, state_dir,
+    BETTERLEAKS_VERSION, approvals_dir, cli_path, config_dir, examples_dir, home_dir,
+    is_executable, load_json, run, sha256_hex, shell_join, skill_dir,
 };
 use crate::types::{Finding, GuardError, Result, ScanMode};
 use flate2::read::GzDecoder;
@@ -131,7 +131,7 @@ pub fn scanner(
         ));
     }
     let exceptions: BTreeMap<String, serde_json::Value> = if let Some(r) = repo {
-        load_json(&state_dir(r)?.join("scanner-exceptions.json"))?.unwrap_or_default()
+        load_json(&approvals_dir(r)?.join("scanner-exceptions.json"))?.unwrap_or_default()
     } else {
         BTreeMap::new()
     };

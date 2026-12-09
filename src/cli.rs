@@ -3,7 +3,7 @@ use crate::check::{check, check_texts, deduplicate_findings, emit, hook};
 use crate::gh::{gh_wrapper, linked_gists};
 use crate::plugins::run_plugins;
 use crate::policy::scoped_policy;
-use crate::process::{git, real_gh, repo_profile, repo_root, state_dir};
+use crate::process::{approvals_dir, git, real_gh, repo_profile, repo_root, state_dir};
 use crate::readme::{preview, readme_check};
 use crate::scanner::install;
 use crate::types::{HookEvent, Profile, Result, ReviewDecision, ScanMode};
@@ -168,7 +168,12 @@ fn resolve_repo(opt: Option<PathBuf>) -> Result<PathBuf> {
         Some(p) => p,
         None => env::current_dir()?,
     };
-    repo_root(&dir)
+    let root = repo_root(&dir)?;
+    // Move approvals from the old per-clone key to the shared key on any use
+    // of the repository, so other clones and land mirrors see them. The
+    // commands that read approvals call this again and report any error.
+    let _ = approvals_dir(&root);
+    Ok(root)
 }
 
 pub fn run_from_env() -> i32 {
